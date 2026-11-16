@@ -57,3 +57,52 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  # ---------------------------------------------------------------- Zigbee
+
+  # Simulateur Zigbee : trois nœuds et un coordinateur au format Zigbee2MQTT.
+  zigbee-sim:
+    build:
+      context: .
+      dockerfile: simulators/zigbee/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      ZB_AWAKE_WINDOW_S: "3"   # fenêtre d'éveil des nœuds endormis par périodes, en secondes
+    volumes:
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      # Sain si le processus répond sur sa socket de commande et est connecté au broker.
+      test: ["CMD", "simctl", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------- plateforme
+
+  # Ingestion : normalise, valide, dédoublonne, stocke et compte les mesures.
+  ingest:
+    build:
+      context: .
+      dockerfile: platform/ingest/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      # Sain si le fil de traitement a vérifié la base il y a moins de 30 s
+      # et si le client MQTT est connecté.
+      test: ["CMD", "python", "-m", "ingest.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 10s
