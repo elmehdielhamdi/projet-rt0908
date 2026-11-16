@@ -1,0 +1,64 @@
+# Configuration du serveur réseau ChirpStack v4 (TP IoT).
+#
+# Point de départ : dépôt officiel chirpstack/chirpstack-docker, réduit à ce
+# dont le TP a besoin (une seule région, EU868 ; intégration MQTT en JSON).
+# Modèle complet : `chirpstack -c /etc/chirpstack configfile`.
+#
+# ChirpStack lit tous les fichiers *.toml de ce dossier et remplace chaque
+# `$NOM` par la variable d'environnement correspondante. Les trois variables
+# TP_CS_* sont exportées par entrypoint.sh à partir du volume de secrets :
+# aucun mot de passe n'est écrit ici.
+
+[logging]
+  level="info"
+
+# Base « chirpstack » du PostgreSQL partagé (créée par config/postgres/10-bases.sh,
+# avec les extensions pg_trgm et hstore). ChirpStack applique ses migrations
+# au démarrage.
+[postgresql]
+  dsn="postgres://chirpstack:$TP_CS_PG_PASSWORD@postgres/chirpstack?sslmode=disable"
+  max_open_connections=10
+
+# Redis : verrous de dédoublonnage, journaux de trames, statistiques.
+[redis]
+  servers=["redis://redis/"]
+
+[network]
+  # NetID 000000 (réseau privé/expérimental) : les DevAddr attribuées par
+  # ChirpStack commencent par 0000000 en binaire.
+  net_id="000000"
+  enabled_regions=["eu868"]
+
+  # Fenêtre pendant laquelle ChirpStack attend les copies d'une même trame
+  # reçues par plusieurs passerelles avant de les fusionner en un seul
+  # événement (valeur par défaut, écrite pour la rendre visible).
+  deduplication_delay="200ms"
+
+# API gRPC et interface web, sur le même port.
+[api]
+  bind="0.0.0.0:8080"
+  # Secret de signature des jetons de session et des clés d'API.
+  secret="$TP_CS_API_SECRET"
+
+# Point /health (vérifie Redis et PostgreSQL), utilisé par le healthcheck.
+# Écoute en local seulement.
+[monitoring]
+  bind="127.0.0.1:8070"
+
+# Intégration MQTT : événements publiés sur
+# application/{application_id}/device/{dev_eui}/event/{event} et commandes
+# lues sur application/{application_id}/device/{dev_eui}/command/{command}.
+[integration]
+  enabled=["mqtt"]
+
+  [integration.mqtt]
+    server="tcp://mosquitto:1883/"
+    json=true
+    username="chirpstack"
+    password="$TP_CS_MQTT_PASSWORD"
+    # Contrat, section 3 : tout est publié en QoS 1.
+    qos=1
+    # Session persistante avec un identifiant fixe : les commandes publiées
+    # pendant une coupure ne sont pas perdues.
+    clean_session=false
+    client_id="tp-chirpstack"

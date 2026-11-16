@@ -451,8 +451,18 @@ def _int(value: Any, default: int) -> int:
 
 
 def _query_token(value: Any) -> int | None:
-    """Jeton d'interrogation : entier de 1 à 65535 (contrat, section 6), sinon absent."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535 else None
+    """Jeton d'interrogation : entier de 1 à 65535 (contrat, section 6), sinon absent.
+
+    ChirpStack renvoie tous les nombres du codec en flottants (`4711.0`) :
+    un flottant de valeur entière est donc accepté et converti.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    return value if 1 <= value <= 65535 else None
 
 
 def _lower(value: Any) -> Any:

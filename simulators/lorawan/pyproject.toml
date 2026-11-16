@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lorawan-sim"
+version = "0.1.0"
+description = "Simulateur LoRaWAN du TP IoT : passerelles UDP Semtech et nœuds classe A"
+requires-python = ">=3.11"
+dependencies = ["cryptography>=44,<51", "iotcommon"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+lorawan-sim = "lorawan_sim.main:main"
+simctl = "lorawan_sim.simctl:main"
+
+[tool.setuptools.packages.find]
+include = ["lorawan_sim*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

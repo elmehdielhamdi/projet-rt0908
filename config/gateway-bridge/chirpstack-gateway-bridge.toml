@@ -1,0 +1,53 @@
+# Configuration de ChirpStack Gateway Bridge v4 (TP IoT).
+#
+# Rôle : traduire le protocole UDP de Semtech (port 1700), parlé par les
+# passerelles simulées, en messages MQTT pour ChirpStack, et inversement.
+# Modèle complet : `chirpstack-gateway-bridge configfile`.
+#
+# Le mot de passe MQTT n'est pas écrit ici : entrypoint.sh l'exporte dans
+# INTEGRATION__MQTT__AUTH__GENERIC__PASSWORD, qui remplace la valeur vide
+# ci-dessous (« . » du nom de clé devient « __ » dans le nom de variable).
+
+[general]
+  # 4 = info
+  log_level=4
+
+[backend]
+  type="semtech_udp"
+
+  [backend.semtech_udp]
+    udp_bind="0.0.0.0:1700"
+    # Utiliser l'heure de réception fournie par la passerelle (champ « time »).
+    fake_rx_time=false
+    # Une passerelle qui n'envoie plus de PULL_DATA est oubliée après 1 min.
+    connection_timeout_duration="1m0s"
+
+[integration]
+  marshaler="protobuf"
+
+  [integration.mqtt]
+    # Préfixe « eu868 » : doit correspondre à topic_prefix de region_eu868.toml.
+    event_topic_template="eu868/gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+    state_topic_template="eu868/gateway/{{ .GatewayID }}/state/{{ .StateType }}"
+    command_topic_template="eu868/gateway/{{ .GatewayID }}/command/#"
+    state_retained=true
+
+    [integration.mqtt.auth]
+      type="generic"
+
+      [integration.mqtt.auth.generic]
+        servers=["tcp://mosquitto:1883"]
+        username="gateway-bridge"
+        password=""
+        qos=1
+        clean_session=true
+        # Identifiant client laissé vide (aléatoire) : le Gateway Bridge essaie
+        # de lire un identifiant fixe comme un EUI de passerelle et journalise
+        # un avertissement s'il n'en est pas un. Sans effet avec clean_session=true.
+        client_id=""
+
+# Métriques Prometheus, en local seulement : servent au healthcheck.
+[metrics]
+  [metrics.prometheus]
+    endpoint_enabled=true
+    bind="127.0.0.1:9100"

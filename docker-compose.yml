@@ -106,3 +106,97 @@ services:
       retries: 3
       start_period: 20s
     stop_grace_period: 10s
+
+  # ---------------------------------------------------------------- LoRaWAN
+
+  # Cache de ChirpStack (verrous de dédoublonnage, journaux de trames, statistiques).
+  # Sans persistance : les sessions des objets et la file des messages
+  # descendants sont dans PostgreSQL.
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # Serveur réseau LoRaWAN. entrypoint.sh exporte les secrets puis lance ChirpStack.
+  chirpstack:
+    image: chirpstack/chirpstack:4.20.0
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/chirpstack/entrypoint.sh"]
+    command: ["-c", "/etc/chirpstack"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./config/chirpstack:/etc/chirpstack:ro
+      - secrets:/run/tp-secrets:ro
+    ports:
+      - "${PORT_CHIRPSTACK:-8090}:8080"
+    healthcheck:
+      # /health vérifie la connexion à PostgreSQL et à Redis.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8070/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # Pont UDP Semtech (port 1700, réseau Docker interne seulement) <-> MQTT.
+  gateway-bridge:
+    image: chirpstack/chirpstack-gateway-bridge:4.1.2
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/chirpstack-gateway-bridge/entrypoint.sh"]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    volumes:
+      - ./config/gateway-bridge:/etc/chirpstack-gateway-bridge:ro
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # Exécution unique et idempotente : mot de passe admin, application, profil,
+  # passerelles et objets, par l'API gRPC de ChirpStack.
+  chirpstack-init:
+    build:
+      context: .
+      dockerfile: init/chirpstack/Dockerfile
+    restart: "no"
+    depends_on:
+      chirpstack:
+        condition: service_healthy
+    volumes:
+      - secrets:/run/tp-secrets:ro
+
+  # Deux passerelles et trois nœuds classe A simulés. Scénarios : simctl (contrat, section 9).
+  lorawan-sim:
+    build:
+      context: .
+      dockerfile: simulators/lorawan/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      chirpstack-init:
+        condition: service_completed_successfully
+      gateway-bridge:
+        condition: service_healthy
+    volumes:
+      - secrets:/run/tp-secrets:ro
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "simctl", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
