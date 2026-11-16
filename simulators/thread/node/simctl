@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Commande de simulation d'un nœud Thread (contrat, section 9).
+
+À lancer dans le conteneur du nœud :
+    docker compose exec thread-ed simctl bad      # prochaine mesure hors plage
+    docker compose exec thread-ed simctl status   # état Thread du nœud
+    simctl health                                 # contrôle de santé (code de retour)
+
+Un nœud par conteneur : l'arrêt et la relance se font avec
+`docker compose stop` / `docker compose start`. La cible est facultative ;
+si elle est donnée, elle doit être le nœud du conteneur.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, "/app")
+
+from thread_common import HEALTH_FILE, SIMCTL_DIR, health_ok  # noqa: E402
+
+USAGE = "usage : simctl bad [nœud] | status | health"
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    action, args = argv[0], argv[1:]
+    own_name = os.environ.get("THREAD_NODE_NAME", "")
+    if args and args[0] != own_name:
+        print(f"ce conteneur porte le nœud {own_name}, pas {args[0]}", file=sys.stderr)
+        return 2
+
+    if action == "bad":
+        SIMCTL_DIR.mkdir(parents=True, exist_ok=True)
+        (SIMCTL_DIR / "bad").touch()
+        print(f"{own_name} : la prochaine mesure exposée sera hors plage")
+        return 0
+    if action == "status":
+        try:
+            print(json.dumps(json.loads(HEALTH_FILE.read_text()), ensure_ascii=False, indent=2))
+        except (OSError, ValueError):
+            print("pas encore d'état")
+            return 1
+        return 0
+    if action == "health":
+        ok, message = health_ok()
+        print(message)
+        return 0 if ok else 1
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

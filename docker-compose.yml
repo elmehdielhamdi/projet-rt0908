@@ -1,10 +1,39 @@
 # TP IoT multi-réseaux — tout démarre avec : docker compose up
 name: tp-iot
 
+# Le sous-réseau de la radio simulée de Thread apparaît à deux endroits (réseau et
+# variable des nœuds) : l'ancre &thread-radio-subnet les garde identiques.
+x-thread-radio-subnet: &thread-radio-subnet 10.200.116.0/24
+
+# Réglages communs aux nœuds Thread (une seule image pour les cinq nœuds).
+x-thread-node: &thread-node
+  build:
+    context: .
+    dockerfile: simulators/thread/node/Dockerfile
+  image: tp-iot/thread-node
+  restart: unless-stopped
+  networks: [thread-radio]
+  volumes:
+    - thread-state:/var/lib/tp-thread
+  healthcheck:
+    test: ["CMD", "simctl", "health"]
+    interval: 5s
+    timeout: 5s
+    retries: 3
+    start_period: 60s
+
 volumes:
   secrets:         # secrets générés au premier démarrage, jamais dans le dépôt
   mosquitto-data:  # messages retenus et sessions persistantes du broker
   postgres-data:   # bases de ChirpStack et de la plateforme
+  thread-state:    # réglages OpenThread des nœuds, paramètres du réseau, annuaire
+
+networks:
+  # Radio simulée d'OpenThread : multidiffusion UDP 224.0.0.116, port 9000 + id.
+  thread-radio:
+    ipam:
+      config:
+        - subnet: *thread-radio-subnet
 
 services:
 
@@ -200,3 +229,90 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # ---------------------------------------------------------------- Thread
+
+  # Leader : forme le réseau au premier démarrage (clé réseau aléatoire).
+  thread-leader:
+    <<: *thread-node
+    environment:
+      THREAD_NODE_NAME: th-01
+      THREAD_NODE_ID: "1"
+      THREAD_ROLE: leader
+      THREAD_RADIO_SUBNET: *thread-radio-subnet
+
+  thread-router:
+    <<: *thread-node
+    environment:
+      THREAD_NODE_NAME: th-02
+      THREAD_NODE_ID: "2"
+      THREAD_ROLE: router
+      THREAD_RADIO_SUBNET: *thread-radio-subnet
+    depends_on:
+      thread-leader: {condition: service_healthy}
+
+  # Terminal toujours à l'écoute (MTD, mode rn).
+  thread-ed:
+    <<: *thread-node
+    environment:
+      THREAD_NODE_NAME: th-03
+      THREAD_NODE_ID: "3"
+      THREAD_ROLE: child
+      THREAD_RADIO_SUBNET: *thread-radio-subnet
+    depends_on:
+      thread-leader: {condition: service_healthy}
+
+  # Terminal endormi (MTD, mode -, réveil toutes les 3 s).
+  thread-sed:
+    <<: *thread-node
+    environment:
+      THREAD_NODE_NAME: th-04
+      THREAD_NODE_ID: "4"
+      THREAD_ROLE: sleepy_child
+      THREAD_RADIO_SUBNET: *thread-radio-subnet
+      THREAD_POLL_PERIOD_MS: "3000"
+    depends_on:
+      thread-leader: {condition: service_healthy}
+
+  # Nœud hôte : ot-daemon + coprocesseur radio simulé, crée l'interface wpan0.
+  # Seul service privilégié de la partie Thread : NET_ADMIN et /dev/net/tun
+  # pour créer l'interface, IPv6 activé dans son espace réseau.
+  thread-gateway:
+    <<: *thread-node
+    command: ["python", "/app/gateway.py"]
+    user: root
+    environment:
+      THREAD_NODE_NAME: thread-gateway
+      THREAD_NODE_ID: "10"
+      THREAD_ROLE: gateway
+      THREAD_RADIO_SUBNET: *thread-radio-subnet
+    networks: [thread-radio, default]   # default : le collecteur y joint le broker
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 0
+      net.ipv6.conf.default.disable_ipv6: 0
+    depends_on:
+      thread-leader: {condition: service_healthy}
+
+  # Collecteur : GET CoAP sur IPv6 vers les ML-EID, publication MQTT.
+  # Il partage l'espace réseau de la passerelle (interface wpan0).
+  thread-collector:
+    build:
+      context: .
+      dockerfile: simulators/thread/collector/Dockerfile
+    image: tp-iot/thread-collector
+    restart: unless-stopped
+    network_mode: "service:thread-gateway"
+    volumes:
+      - thread-state:/var/lib/tp-thread:ro
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      mosquitto: {condition: service_healthy}
+      thread-gateway: {condition: service_healthy}
