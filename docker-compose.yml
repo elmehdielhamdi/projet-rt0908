@@ -1,0 +1,59 @@
+# TP IoT multi-réseaux — tout démarre avec : docker compose up
+name: tp-iot
+
+volumes:
+  secrets:         # secrets générés au premier démarrage, jamais dans le dépôt
+  mosquitto-data:  # messages retenus et sessions persistantes du broker
+  postgres-data:   # bases de ChirpStack et de la plateforme
+
+services:
+
+  # ---------------------------------------------------------------- socle
+
+  # Exécution unique : génère les secrets manquants puis s'arrête (code 0).
+  secrets-init:
+    image: eclipse-mosquitto:2.0.22
+    restart: "no"
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    volumes:
+      - secrets:/secrets
+      - ./init/secrets/init.sh:/init/init.sh:ro
+      - ./config/mosquitto/acl:/config-mosquitto/acl:ro
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.22
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - secrets:/run/tp-secrets:ro
+      - mosquitto-data:/mosquitto/data
+    healthcheck:
+      # $$ : un seul $ serait interprété par Compose.
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -u health -P \"$$(cat /run/tp-secrets/mqtt/health)\" -t '$$SYS/broker/uptime' -C 1 -W 5 >/dev/null"]
+      interval: 10s
+      timeout: 8s
+      retries: 6
+      start_period: 5s
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/tp-secrets/postgres/superuser
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./config/postgres/10-bases.sh:/docker-entrypoint-initdb.d/10-bases.sh:ro
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      # La base « platform » n'existe qu'une fois le script d'initialisation terminé.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d platform && psql -U postgres -d platform -c 'select 1' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s

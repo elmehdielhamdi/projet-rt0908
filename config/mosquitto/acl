@@ -1,0 +1,47 @@
+# Droits par topic du broker (contrat, section 10).
+# Un utilisateur par service ; tout ce qui n'est pas listé est interdit.
+
+# Serveur réseau LoRaWAN : échanges avec les passerelles et avec l'application.
+user chirpstack
+topic readwrite eu868/gateway/#
+topic readwrite application/#
+
+# Pont des passerelles LoRaWAN.
+user gateway-bridge
+topic readwrite eu868/gateway/#
+
+# Coordinateur Zigbee simulé : publie les états, reçoit les demandes.
+user zigbee-sim
+topic write zigbee2mqtt/#
+topic read zigbee2mqtt/+/get
+topic read zigbee2mqtt/+/set
+
+# Collecteur Thread : publie les mesures lues en CoAP, reçoit les demandes.
+user thread-collector
+topic write thread/#
+topic read thread/+/get
+
+# Ingestion : lit les trois formats d'origine, publie les messages normalisés.
+user ingest
+topic read application/+/device/+/event/#
+topic read zigbee2mqtt/#
+topic read thread/#
+topic write iot/#
+
+# API : lit les messages normalisés et le suivi des interrogations, publie les commandes.
+user api
+topic read iot/#
+topic read application/+/device/+/event/txack
+topic read zigbee2mqtt/bridge/logging
+topic read thread/+/erreur
+topic read services/#
+topic write application/+/device/+/command/down
+topic write zigbee2mqtt/+/get
+topic write thread/+/get
+
+# Contrôle de santé du broker.
+user health
+topic read $SYS/broker/uptime
+
+# Chaque service peut publier son propre état (%u = nom de l'utilisateur).
+pattern write services/%u/status

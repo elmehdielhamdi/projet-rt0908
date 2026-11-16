@@ -1,0 +1,20 @@
+# Secrets : générés dans un volume Docker, jamais dans le dépôt.
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Systèmes et éditeurs
+.DS_Store
+.idea/
+.vscode/
