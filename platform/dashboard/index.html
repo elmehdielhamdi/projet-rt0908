@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Aucune ressource externe : tout vient du serveur de la page (scripts, styles, connexions). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>Supervision IoT</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/dashboard.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="app-bar">
+    <h1 class="app-title"><span class="app-logo" aria-hidden="true"><i class="dot-lora"></i><i class="dot-zig"></i><i class="dot-thr"></i></span>Supervision IoT</h1>
+    <div class="app-live">
+      <span class="pill mute" id="live-pill">Connexion…</span>
+      <span class="muted small" id="live-detail">Ouverture du flux en direct</span>
+    </div>
+  </header>
+
+  <nav class="app-tabs" role="tablist" aria-label="Écrans du tableau de bord">
+    <button type="button" role="tab" id="tab-vue" data-view="vue" aria-controls="view-vue" aria-selected="true">Vue d'ensemble</button>
+    <button type="button" role="tab" id="tab-noeud" data-view="noeud" aria-controls="view-noeud" aria-selected="false" tabindex="-1">Nœud</button>
+    <button type="button" role="tab" id="tab-req" data-view="req" aria-controls="view-req" aria-selected="false" tabindex="-1">Interrogations<span class="badge" id="req-badge" hidden></span></button>
+    <button type="button" role="tab" id="tab-rej" data-view="rej" aria-controls="view-rej" aria-selected="false" tabindex="-1">Rejets</button>
+  </nav>
+
+  <main class="app-body">
+    <p class="banner" id="banner" hidden></p>
+
+    <!-- 1. Vue d'ensemble -->
+    <section class="app-view" id="view-vue" role="tabpanel" aria-labelledby="tab-vue" tabindex="0">
+      <h2 class="sr-only">Vue d'ensemble</h2>
+      <div class="tiles">
+        <div class="tile"><b id="t-online">—</b><span>nœuds en ligne</span></div>
+        <div class="tile"><b id="t-late">—</b><span>en retard</span></div>
+        <div class="tile"><b id="t-lost">—</b><span>perdus</span></div>
+        <div class="tile"><b id="t-received">—</b><span>messages reçus</span></div>
+        <div class="tile"><b id="t-rejected">—</b><span>rejetés</span></div>
+        <div class="tile"><b id="t-dedup">—</b><span>dédoublonnés</span></div>
+      </div>
+      <div class="chips" id="net-chips" role="group" aria-label="Filtrer par réseau"></div>
+      <div class="node-grid" id="node-grid"></div>
+      <p class="muted small" id="grid-empty" hidden>Aucun nœud à afficher pour l'instant.</p>
+    </section>
+
+    <!-- 2. Fiche d'un nœud -->
+    <section class="app-view" id="view-noeud" role="tabpanel" aria-labelledby="tab-noeud" tabindex="0" hidden>
+      <h2 class="sr-only">Fiche d'un nœud</h2>
+      <div class="node-head">
+        <label class="muted small" for="node-select">Nœud</label>
+        <select id="node-select"></select>
+        <span id="node-state" class="node-state"></span>
+        <button type="button" class="btn" id="node-ask">Interroger ce nœud</button>
+      </div>
+      <p class="muted small" id="node-ask-status"></p>
+      <dl class="kv" id="node-kv"></dl>
+      <div class="chips" id="mes-chips" role="group" aria-label="Mesure affichée"></div>
+      <figure class="chart-fig">
+        <div class="chart" id="node-chart"></div>
+        <figcaption class="muted small" id="chart-cap"></figcaption>
+      </figure>
+      <h3>Interrogations de ce nœud</h3>
+      <div class="tbl"><table>
+        <thead><tr><th scope="col">Heure</th><th scope="col">État</th><th scope="col">Détail</th><th scope="col">Durée</th></tr></thead>
+        <tbody id="node-reqs"></tbody>
+      </table></div>
+    </section>
+
+    <!-- 3. Interrogations -->
+    <section class="app-view" id="view-req" role="tabpanel" aria-labelledby="tab-req" tabindex="0" hidden>
+      <h2 class="sr-only">Interrogations</h2>
+      <p class="muted small">Chaque demande passe par les mêmes états, quel que soit le réseau : envoyée, en attente, puis réussie ou expirée. Le délai d'expiration dépend du réseau (LoRaWAN 75 s, Zigbee 30 s, Thread 10 s).</p>
+      <div class="tbl"><table>
+        <thead><tr><th scope="col">Heure</th><th scope="col">Nœud</th><th scope="col">Réseau</th><th scope="col">État</th><th scope="col">Détail</th><th scope="col">Durée</th></tr></thead>
+        <tbody id="req-body"></tbody>
+      </table></div>
+    </section>
+
+    <!-- 4. Rejets -->
+    <section class="app-view" id="view-rej" role="tabpanel" aria-labelledby="tab-rej" tabindex="0" hidden>
+      <h2 class="sr-only">Rejets</h2>
+      <p class="muted small" id="rej-summary"></p>
+      <div class="tbl"><table>
+        <thead><tr><th scope="col">Heure</th><th scope="col">Nœud</th><th scope="col">Réseau</th><th scope="col">Raison</th><th scope="col">Détail</th></tr></thead>
+        <tbody id="rej-body"></tbody>
+      </table></div>
+    </section>
+  </main>
+
+  <!-- Annonces discrètes pour les lecteurs d'écran (changements d'état des interrogations lancées ici). -->
+  <div class="sr-only" id="announcer" aria-live="polite" aria-atomic="true"></div>
+</div>
+</body>
+</html>

@@ -316,3 +316,28 @@ services:
     depends_on:
       mosquitto: {condition: service_healthy}
       thread-gateway: {condition: service_healthy}
+
+  # API HTTP, flux SSE, interrogation unifiée ; sert le tableau de bord sur /.
+  api:
+    build:
+      context: .
+      dockerfile: platform/api/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT_TABLEAU:-8000}:8000"
+    volumes:
+      - secrets:/run/tp-secrets:ro
+    healthcheck:
+      # Sain si /api/health répond 200 (voir platform/api/api/healthcheck.py).
+      test: ["CMD", "python", "-m", "api.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 10s
