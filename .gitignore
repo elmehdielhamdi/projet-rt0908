@@ -3,7 +3,9 @@
 .env.*
 *.pem
 *.key
-secrets/
+# Un éventuel dossier « secrets » à la racine seulement : le motif sans barre
+# initiale exclurait aussi init/secrets/, qui contient le script de génération.
+/secrets/
 
 # Python
 __pycache__/
