@@ -21,7 +21,9 @@ import sys
 from .control import SOCKET_PATH
 
 ACTIONS_WITH_TARGET = ("stop", "start", "replay", "bad", "gateway-stop", "gateway-start")
-USAGE = "usage : simctl {stop|start|replay|bad} <nœud> | simctl {gateway-stop|gateway-start} <passerelle> | simctl status"
+ACTIONS_WITHOUT_TARGET = ("status", "health")
+USAGE = ("usage : simctl {stop|start|replay|bad} <nœud> | simctl {gateway-stop|gateway-start} <passerelle> "
+         "| simctl status | simctl health")
 
 
 def _print_status(status: dict) -> None:
@@ -37,13 +39,33 @@ def _print_status(status: dict) -> None:
               f"{g['rx_frames']:>7} {g['tx_frames']:>7}")
 
 
+def _health(response: dict) -> int:
+    """Sain si le simulateur répond et si une passerelle en marche est enregistrée auprès du pont.
+
+    Des passerelles toutes arrêtées volontairement (`gateway-stop`) ne rendent pas le service malade.
+    """
+    if not response["ok"]:
+        print("simulateur en erreur", file=sys.stderr)
+        return 1
+    active = [g for g in response["message"]["gateways"] if g["active"]]
+    registered = [g["name"] for g in active if g["registered"]]
+    if active and not registered:
+        print("aucune passerelle enregistrée auprès du pont", file=sys.stderr)
+        return 1
+    print("passerelles enregistrées : " + (", ".join(registered) or "aucune en marche"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args or (args[0] in ACTIONS_WITH_TARGET and len(args) != 2) or (
-            args[0] == "status" and len(args) != 1) or args[0] not in ACTIONS_WITH_TARGET + ("status",):
+            args[0] in ACTIONS_WITHOUT_TARGET and len(args) != 1) or (
+            args[0] not in ACTIONS_WITH_TARGET + ACTIONS_WITHOUT_TARGET):
         print(USAGE, file=sys.stderr)
         return 2
-    request = {"action": args[0], "target": args[1] if len(args) > 1 else None}
+    action = args[0]
+    # `health` (contrôle de santé du conteneur) lit le même état que `status`.
+    request = {"action": "status" if action == "health" else action, "target": args[1] if len(args) > 1 else None}
 
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -61,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     response = json.loads(data)
+    if action == "health":
+        return _health(response)
     if request["action"] == "status" and response["ok"]:
         _print_status(response["message"])
     else:
