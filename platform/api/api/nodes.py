@@ -23,6 +23,16 @@ NODE_RE = re.compile(NODE_PATTERN)
 
 EMPTY_LINK = {"rssi": None, "snr": None, "lqi": None, "gateways": None}
 
+# Rôle Thread réel (`nodes.meta.thread_role`, relevé par le collecteur) -> libellé
+# affiché. Le rôle Thread est dynamique : si le Leader s'arrête, un routeur
+# prend sa place ; le rôle du contrat n'est alors plus le bon.
+THREAD_ROLE_LABELS = {
+    "leader": "Leader",
+    "router": "Routeur",
+    "child": "Terminal",
+    "sleepy_child": "Terminal endormi",
+}
+
 
 @dataclass
 class NodeRecord:
@@ -106,7 +116,7 @@ def node_view(record: NodeRecord, now: datetime) -> dict[str, Any]:
         "node": record.node,
         "network": record.network,
         "native_id": record.native_id,
-        "role": record.role,
+        "role": display_role(record),
         "period_s": record.period_s,
         "state": node_state(age_s, record.period_s),
         "last_seen": iso_utc(record.last_seen) if record.last_seen is not None else None,
@@ -115,6 +125,15 @@ def node_view(record: NodeRecord, now: datetime) -> dict[str, Any]:
         "link": dict(record.link),
         "meta": dict(record.meta),
     }
+
+
+def display_role(record: NodeRecord) -> str:
+    """Rôle affiché : rôle Thread réel s'il est connu, sinon celui du contrat (ou de la base)."""
+    if record.network == "thread":
+        label = THREAD_ROLE_LABELS.get(record.meta.get("thread_role"))
+        if label:
+            return label
+    return record.role
 
 
 def state_summary(views: Iterable[dict[str, Any]]) -> dict[str, int]:

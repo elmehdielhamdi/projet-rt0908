@@ -31,7 +31,7 @@ COUNTER_NAMES = ("received", "accepted", "rejected", "deduplicated", "replays")
 
 # Zigbee2MQTT : « Publish 'get' 'temperature' to 'zb-02' failed: ... »
 ZIGBEE_FAILED_RE = re.compile(r"to '([A-Za-z0-9][A-Za-z0-9_-]{0,31})' failed")
-DEV_EUI_RE = re.compile(r"[0-9a-f]{16}")
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 @dataclass(frozen=True)
@@ -159,16 +159,38 @@ def thread_error(topic: str, payload: bytes) -> tuple[str, int | None, str] | No
     return parts[1], query_token(data.get("query_token")), error
 
 
-def txack_target(topic: str, payload: bytes) -> tuple[str | None, str | None] | None:
-    """`application/{app}/device/{devEui}/event/txack` -> (nom du nœud, DevEUI), ou None."""
+def txack_queue_item(topic: str, payload: bytes) -> str | None:
+    """`application/{app}/device/{devEui}/event/txack` -> `queueItemId` (UUID), ou None.
+
+    ChirpStack (TxAckEvent, integration.proto) y recopie l'identifiant de
+    l'élément de file, c'est-à-dire le champ `id` de la commande publiée.
+    """
     parts = topic.split("/")
     if len(parts) != 6 or parts[0] != "application" or parts[2] != "device" or parts[5] != "txack":
         return None
-    dev_eui = parts[3].lower() if DEV_EUI_RE.fullmatch(parts[3].lower()) else None
     data = parse_json(payload)
-    info = data.get("deviceInfo") if isinstance(data, dict) else None
-    name = info.get("deviceName") if isinstance(info, dict) else None
-    return (name if is_node_name(name) else None), dev_eui
+    item = data.get("queueItemId") if isinstance(data, dict) else None
+    if isinstance(item, str) and UUID_RE.fullmatch(item.lower()):
+        return item.lower()
+    return None
+
+
+def zigbee_availability(topic: str, payload: bytes) -> tuple[str, bool] | None:
+    """`zigbee2mqtt/{nom}/availability` -> (nœud, en ligne ?), ou None.
+
+    Contenu `{"state": "online"}` ou `{"state": "offline"}` (on accepte aussi
+    l'ancien format de Zigbee2MQTT : le texte seul).
+    """
+    parts = topic.split("/")
+    if len(parts) != 3 or parts[0] != "zigbee2mqtt" or parts[2] != "availability" or not is_node_name(parts[1]):
+        return None
+    if parts[1] == "bridge":
+        return None
+    data = parse_json(payload)
+    state = data.get("state") if isinstance(data, dict) else (data if isinstance(data, str) else payload.decode("ascii", "replace").strip())
+    if state not in ("online", "offline"):
+        return None
+    return parts[1], state == "online"
 
 
 # ------------------------------------------------------------------ outils

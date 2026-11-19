@@ -10,9 +10,11 @@ de démonstration), notée dans NOTES.md.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 import os
+import time
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,6 +33,7 @@ from iotcommon.constants import MEASURE_FIELDS
 from .events import Subscriber
 from .nodes import NODE_PATTERN, clean_link, default_record, merge_rows, node_view, record_from_row, state_summary
 from .queries import Query, iso_utc
+from .security import allowed_hosts_from_env, cross_site_refusal, host_allowed
 from .service import Platform, UnknownNode, utcnow
 from .store import DbUnavailable
 
@@ -63,6 +66,9 @@ NOT_INSTALLED_PAGE = """<!doctype html>
 <p>L'interface du tableau de bord n'est pas encore installée. L'API répond sur <a href="/api/nodes">/api/nodes</a>.</p>
 </body></html>"""
 
+KEEPALIVE_S = 15.0
+PING = ServerSentEvent(comment="ping")
+
 NodeName = Annotated[str, PathParam(pattern=NODE_PATTERN, description="Nom court du nœud, par exemple lora-01")]
 
 
@@ -77,7 +83,15 @@ def create_app(platform: Platform | None = None, static_dir: Path = STATIC_DIR) 
         finally:
             await platform.stop()
 
-    app = FastAPI(title="Plateforme IoT multi-réseaux", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+    # Pas de page de documentation interactive (/docs, /redoc) : elle chargerait
+    # ses scripts depuis un CDN. La description OpenAPI reste sur /api/openapi.json.
+    app = FastAPI(
+        title="Plateforme IoT multi-réseaux",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
     app.state.platform = platform
 
     # ------------------------------------------------------------ erreurs
@@ -102,9 +116,20 @@ def create_app(platform: Platform | None = None, static_dir: Path = STATIC_DIR) 
             detail = "Méthode non autorisée"
         return JSONResponse({"detail": detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
+    allowed_hosts = allowed_hosts_from_env()
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        response = await call_next(request)
+        # Contrôles d'en-têtes avant toute route (voir api/security.py).
+        if not host_allowed(request.headers.get("host"), allowed_hosts):
+            response = JSONResponse(
+                {"detail": "Hôte non autorisé (en-tête Host) ; ajoutez-le à TP_API_ALLOWED_HOSTS si besoin"},
+                status_code=400,
+            )
+        elif (refusal := cross_site_refusal(request.method, request.headers, request.url.scheme)) is not None:
+            response = JSONResponse({"detail": refusal}, status_code=403)
+        else:
+            response = await call_next(request)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         if not request.url.path.startswith("/api/"):
@@ -218,18 +243,28 @@ def create_app(platform: Platform | None = None, static_dir: Path = STATIC_DIR) 
     async def stream(sub: Subscriber = Depends(sse_subscription)) -> AsyncIterable[ServerSentEvent]:  # noqa: B008
         """Événements `measure`, `node`, `query`, `counters`, `reject`.
 
-        Le commentaire de maintien (« : ping ») toutes les 15 s est envoyé par
-        FastAPI quand aucun événement n'est parti entre-temps. (La dépendance
+        Un commentaire de maintien (« : ping ») part toutes les 15 s (contrat,
+        section 7), que des événements aient circulé ou non. (La dépendance
         est passée en valeur par défaut : `sse_subscription` est une fonction
         locale, qu'une annotation différée ne saurait pas retrouver.)
         """
         yield ServerSentEvent(comment="flux de la plateforme IoT", retry=3000)
+        next_ping = time.monotonic() + KEEPALIVE_S
         try:
             while True:
-                item = await sub.queue.get()
+                try:
+                    item = await asyncio.wait_for(sub.queue.get(), timeout=max(0.0, next_ping - time.monotonic()))
+                except TimeoutError:
+                    item = PING
                 if item is None or sub.closed:
                     return  # arrêt du service ou client trop lent
-                yield item
+                if time.monotonic() >= next_ping:
+                    # Maintien toutes les 15 s, même quand les événements se suivent
+                    # (FastAPI n'en envoie qu'après 15 s de silence).
+                    next_ping = time.monotonic() + KEEPALIVE_S
+                    yield PING
+                if item is not PING:
+                    yield item
         finally:
             platform.events.unsubscribe(sub)
 

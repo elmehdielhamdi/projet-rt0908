@@ -52,6 +52,7 @@ DETAIL_WAITING = {
     "thread": "Requête GET CoAP demandée au collecteur Thread, réponse attendue",
 }
 DETAIL_TXACK = "Message descendant émis par une passerelle après le dernier message montant, réponse du nœud attendue"
+DETAIL_ZIGBEE_OFFLINE = "Nœud hors ligne (arrêté), nouvelle tentative"
 DETAIL_NO_LORAWAN_IDS = (
     "Nœud jamais vu : identifiants LoRaWAN (application, DevEUI) inconnus, "
     "commande impossible à envoyer ; la demande expirera au bout du délai"
@@ -70,8 +71,10 @@ def detail_expired(timeout_s: int) -> str:
     return f"Aucune réponse avant le délai de {timeout_s} s"
 
 
-def detail_zigbee_asleep(attempt: int) -> str:
-    return f"Nœud endormi, nouvelle tentative (lecture n° {attempt} échouée)"
+def detail_zigbee_asleep(attempt: int, offline: bool = False) -> str:
+    """Lecture échouée : nœud endormi, ou arrêté si le coordinateur le dit hors ligne."""
+    reason = DETAIL_ZIGBEE_OFFLINE if offline else "Nœud endormi, nouvelle tentative"
+    return f"{reason} (lecture n° {attempt} échouée)"
 
 
 def detail_thread_error(error: str) -> str:
@@ -96,7 +99,6 @@ class Query:
     expires_at: datetime
     duration_ms: int | None = None
     # --- en mémoire seulement
-    dev_eui: str | None = None  # LoRaWAN : pour reconnaître l'accusé d'émission (txack)
     last_command_at: datetime | None = None  # Zigbee : dernière publication de la lecture
     attempts: int = 0  # nombre de commandes publiées
     failed_attempt: int = 0  # Zigbee : numéro de la dernière lecture signalée en échec
@@ -182,9 +184,18 @@ def build_command(query: Query, meta: dict[str, Any]) -> Publish | None:
             return None
         if not (isinstance(dev_eui, str) and DEV_EUI_RE.fullmatch(dev_eui)):
             return None
+        # `id` (UUID choisi par l'émetteur) devient l'identifiant de l'élément de la
+        # file de ChirpStack ; il revient dans `queueItemId` de l'événement txack,
+        # ce qui relie l'émission à CETTE demande (DownlinkCommand, integration.proto).
         return Publish(
             f"application/{app_id}/device/{dev_eui}/command/down",
-            {"devEui": dev_eui, "confirmed": False, "fPort": LORAWAN_FPORT_QUERY_DOWN, "data": lorawan_payload(query.token)},
+            {
+                "id": query.id,
+                "devEui": dev_eui,
+                "confirmed": False,
+                "fPort": LORAWAN_FPORT_QUERY_DOWN,
+                "data": lorawan_payload(query.token),
+            },
         )
     if query.network == "zigbee":
         return Publish(f"zigbee2mqtt/{query.node}/get", dict(ZIGBEE_GET_PAYLOAD))
@@ -218,7 +229,7 @@ class QueryBook:
             if token not in used:
                 return token
 
-    def create(self, node: str, network: str, now: datetime, dev_eui: str | None = None) -> Query:
+    def create(self, node: str, network: str, now: datetime) -> Query:
         """Crée la demande à l'état `envoyee` et la réserve pour ce nœud.
 
         L'appelant doit avoir vérifié qu'aucune demande n'est déjà active
@@ -237,7 +248,6 @@ class QueryBook:
             created_at=now,
             updated_at=now,
             expires_at=now + timedelta(seconds=timeout),
-            dev_eui=dev_eui,
         )
         self.active[node] = query
         return query
@@ -248,8 +258,17 @@ class QueryBook:
             del self.active[query.node]
 
     def start(self, query: Query, meta: dict[str, Any], now: datetime, broker_connected: bool = True) -> Effects:
-        """Construit et publie la commande ; la demande passe `en_attente`."""
+        """Construit et publie la commande ; la demande passe `en_attente`.
+
+        Ne fait rien si la demande n'est plus `envoyee` ou n'est plus la demande
+        active du nœud : pendant l'enregistrement en base qui précède `start()`,
+        une mesure (Zigbee : n'importe quelle mesure postérieure) a pu la faire
+        réussir, ou l'horloge l'expirer. La remettre `en_attente` la laisserait
+        hors du registre, sans expiration possible.
+        """
         effects = Effects()
+        if query.state != SENT or self.active.get(query.node) is not query:
+            return effects
         command = build_command(query, meta)
         if command is None:
             # Pas de commande possible : la demande reste `envoyee` et expirera.
@@ -290,27 +309,31 @@ class QueryBook:
             effects.add(query)
         return effects
 
-    def on_txack(self, node: str | None, dev_eui: str | None, now: datetime) -> Effects:
-        """LoRaWAN : ChirpStack signale qu'une passerelle a émis le message descendant."""
+    def on_txack(self, queue_item_id: str | None, now: datetime) -> Effects:
+        """LoRaWAN : ChirpStack signale qu'une passerelle a émis un message descendant.
+
+        Seul le txack dont `queueItemId` est l'identifiant de la demande compte
+        (la commande a été publiée avec `id` = identifiant de la demande) : un
+        message descendant purement MAC du même nœud est ignoré.
+        """
         effects = Effects()
-        query = self.active.get(node) if node else None
-        if query is None and dev_eui:
-            query = next((q for q in self.active.values() if q.dev_eui == dev_eui), None)
+        query = next((q for q in self.active.values() if queue_item_id and q.id == queue_item_id), None)
         if query is not None and query.network == "lorawan" and query.state == WAITING and query.detail != DETAIL_TXACK:
             self._set(query, now, detail=DETAIL_TXACK)
             effects.add(query)
         return effects
 
-    def on_zigbee_failure(self, node: str, now: datetime) -> Effects:
-        """Zigbee : lecture échouée (nœud endormi). Une erreur arrive par attribut :
-        on ne change `detail` qu'une fois par lecture publiée."""
+    def on_zigbee_failure(self, node: str, now: datetime, offline: bool = False) -> Effects:
+        """Zigbee : lecture échouée. Une erreur arrive par attribut : on ne change
+        `detail` qu'une fois par lecture publiée. `offline` : le coordinateur
+        annonce le nœud hors ligne (`availability`), il est donc arrêté et non endormi."""
         effects = Effects()
         query = self.active.get(node)
         if query is None or query.network != "zigbee" or query.state != WAITING:
             return effects
         if query.failed_attempt != query.attempts:
             query.failed_attempt = query.attempts
-            self._set(query, now, detail=detail_zigbee_asleep(query.attempts))
+            self._set(query, now, detail=detail_zigbee_asleep(query.attempts, offline))
             effects.add(query)
         return effects
 

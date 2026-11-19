@@ -34,7 +34,7 @@ from iotcommon.constants import MQTT_QOS, NODES, TOPIC_COUNTERS, TOPIC_REJECTS, 
 from . import messages
 from .events import Broadcaster, Subscriber
 from .nodes import NodeRecord, apply_measure, default_record, node_view, record_from_row
-from .queries import Effects, Publish, Query, QueryBook
+from .queries import SENT, Effects, Publish, Query, QueryBook
 from .store import Database, DbUnavailable
 
 log = logging.getLogger("api")
@@ -44,6 +44,7 @@ SUBSCRIPTIONS = (
     "iot/#",  # mesures normalisées, rejets, compteurs
     "application/+/device/+/event/txack",  # LoRaWAN : message descendant émis
     TOPIC_Z2M_BRIDGE_LOGGING,  # Zigbee : échecs de lecture
+    "zigbee2mqtt/+/availability",  # Zigbee : nœud en ligne ou arrêté (retenu)
     "thread/+/erreur",  # Thread : échec d'une lecture demandée
 )
 CLOCK_PERIOD_S = 1.0
@@ -68,7 +69,8 @@ class Platform:
         self.loop: asyncio.AbstractEventLoop | None = None
         # Fiches des nœuds (base + mesures reçues), pour le flux SSE.
         self.nodes: dict[str, NodeRecord] = {name: default_record(name) for name in NODES}  # type: ignore[misc]
-        self.node_states: dict[str, str] = {}
+        self.node_states: dict[str, tuple[str, str]] = {}  # nœud -> (état, rôle) déjà diffusés
+        self.zigbee_online: dict[str, bool] = {}  # disponibilité annoncée par le coordinateur
         self.counters: dict[str, Any] | None = None  # derniers compteurs reçus sur iot/compteurs
         self.dirty: dict[str, Query] = {}  # demandes modifiées pas encore écrites en base
         self.recent: dict[str, Query] = {}  # demandes modifiées récemment (lecture la plus fraîche)
@@ -85,7 +87,7 @@ class Platform:
         self.loop = asyncio.get_running_loop()
         self.client = mqtt.make_client(MQTT_USER, subscriptions=SUBSCRIPTIONS, on_message=self._from_paho)
         mqtt.start(self.client)
-        self.node_states = {name: node_view(rec, utcnow())["state"] for name, rec in self.nodes.items()}
+        self.node_states = {name: _state_role(node_view(rec, utcnow())) for name, rec in self.nodes.items()}
         self._tasks = [asyncio.create_task(self._clock()), asyncio.create_task(self._db_loop())]
         log.info("API démarrée, abonnements : %s", ", ".join(SUBSCRIPTIONS))
 
@@ -143,13 +145,18 @@ class Platform:
             self.apply(self.book.on_measure(measure.node, measure.network, measure.received_at, measure.query_token, now))
             self.check_node_states(now)
         elif topic.endswith("/event/txack"):
-            target = messages.txack_target(topic, payload)
-            if target is not None:
-                self.apply(self.book.on_txack(target[0], target[1], now))
+            queue_item_id = messages.txack_queue_item(topic, payload)
+            if queue_item_id is not None:
+                self.apply(self.book.on_txack(queue_item_id, now))
+        elif topic.startswith("zigbee2mqtt/") and topic.endswith("/availability"):
+            availability = messages.zigbee_availability(topic, payload)
+            if availability is not None:
+                self.zigbee_online[availability[0]] = availability[1]
         elif topic == TOPIC_Z2M_BRIDGE_LOGGING:
             node = messages.zigbee_failed_node(payload)
             if node is not None:
-                self.apply(self.book.on_zigbee_failure(node, now))
+                offline = self.zigbee_online.get(node) is False
+                self.apply(self.book.on_zigbee_failure(node, now, offline=offline))
         elif topic.startswith("thread/") and topic.endswith("/erreur"):
             error = messages.thread_error(topic, payload)
             if error is not None:
@@ -206,14 +213,20 @@ class Platform:
         if existing is not None:
             return existing.to_dict(), False
 
-        query = self.book.create(node, network, utcnow(), dev_eui=meta.get("dev_eui"))
+        query = self.book.create(node, network, utcnow())
         try:
             await self.db.save_query(query)  # état « envoyee »
         except DbUnavailable:
+            # Demande abandonnée (503) : elle ne doit réapparaître nulle part,
+            # même si une mesure l'a fait évoluer pendant l'attente.
             self.book.discard(query)
+            self.dirty.pop(query.id, None)
+            self.recent.pop(query.id, None)
             raise
         log.info("interrogation %s de %s (%s) créée, jeton %d", query.id, node, network, query.token)
-        self.events.publish("query", query.to_dict())
+        if query.state == SENT:
+            self.events.publish("query", query.to_dict())
+        # Sans effet si la demande a déjà réussi ou expiré pendant l'enregistrement.
         self.apply(self.book.start(query, meta, utcnow(), broker_connected=self.mqtt_connected))
         await self.flush()  # « en_attente » écrit tout de suite si la base répond
         return query.to_dict(), True
@@ -270,13 +283,15 @@ class Platform:
         return [node_view(rec, now) for rec in self.nodes.values()]
 
     def check_node_states(self, now: datetime) -> None:
-        """Diffuse un événement `node` pour chaque nœud dont l'état a changé."""
+        """Diffuse un événement `node` pour chaque nœud dont l'état (ou le rôle Thread) a changé."""
         for name, record in self.nodes.items():
             view = node_view(record, now)
-            if self.node_states.get(name) != view["state"]:
-                if name in self.node_states:
-                    log.info("nœud %s : %s -> %s", name, self.node_states[name], view["state"])
-                self.node_states[name] = view["state"]
+            current = _state_role(view)
+            previous = self.node_states.get(name)
+            if previous != current:
+                if previous is not None:
+                    log.info("nœud %s : %s (%s) -> %s (%s)", name, previous[0], previous[1], current[0], current[1])
+                self.node_states[name] = current
                 self.events.publish("node", view)
 
     async def refresh_nodes(self) -> None:
@@ -332,3 +347,7 @@ class Platform:
             except Exception:
                 log.exception("erreur dans la boucle de la base")
             await asyncio.sleep(DB_LOOP_PERIOD_S)
+
+
+def _state_role(view: dict[str, Any]) -> tuple[str, str]:
+    return view["state"], view["role"]
