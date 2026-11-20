@@ -29,6 +29,10 @@ volumes:
   thread-state:    # réglages OpenThread des nœuds, paramètres du réseau, annuaire
 
 networks:
+  # Réseau interne réservé au cache de ChirpStack : Redis n'a pas de mot de
+  # passe, seul ChirpStack peut donc le joindre.
+  lorawan-cache:
+    internal: true
   # Radio simulée d'OpenThread : multidiffusion UDP 224.0.0.116, port 9000 + id.
   thread-radio:
     ipam:
@@ -145,6 +149,7 @@ services:
     image: redis:7.4.12-alpine
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [lorawan-cache]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
@@ -168,8 +173,7 @@ services:
     volumes:
       - ./config/chirpstack:/etc/chirpstack:ro
       - secrets:/run/tp-secrets:ro
-    ports:
-      - "${PORT_CHIRPSTACK:-8090}:8080"
+    networks: [default, lorawan-cache]
     healthcheck:
       # /health vérifie la connexion à PostgreSQL et à Redis.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8070/health"]
@@ -209,6 +213,25 @@ services:
     volumes:
       - secrets:/run/tp-secrets:ro
 
+  # Relais vers l'interface de ChirpStack. Le port n'est publié qu'ici, et ce
+  # service ne démarre qu'après chirpstack-init : le compte admin/admin que
+  # ChirpStack crée à sa première migration n'est jamais joignable depuis l'hôte.
+  chirpstack-ui:
+    image: alpine/socat:1.8.0.3
+    restart: unless-stopped
+    command: ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:chirpstack:8080"]
+    depends_on:
+      chirpstack-init:
+        condition: service_completed_successfully
+    ports:
+      - "${ADRESSE_ECOUTE:-127.0.0.1}:${PORT_CHIRPSTACK:-8090}:8080"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
   # Deux passerelles et trois nœuds classe A simulés. Scénarios : simctl (contrat, section 9).
   lorawan-sim:
     build:
@@ -224,7 +247,8 @@ services:
       - secrets:/run/tp-secrets:ro
     stop_grace_period: 10s
     healthcheck:
-      test: ["CMD", "simctl", "status"]
+      # Sain si le simulateur répond et si ses passerelles joignent le pont.
+      test: ["CMD", "simctl", "health"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -330,7 +354,13 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${PORT_TABLEAU:-8000}:8000"
+      # Publié sur la machine locale seulement ; ADRESSE_ECOUTE=0.0.0.0 pour l'ouvrir au réseau.
+      - "${ADRESSE_ECOUTE:-127.0.0.1}:${PORT_TABLEAU:-8000}:8000"
+    environment:
+      # Noms acceptés dans l'en-tête Host (protection contre le rebinding DNS).
+      # Ajouter le nom ou l'adresse de la machine si le tableau de bord est
+      # ouvert depuis un autre poste.
+      TP_API_ALLOWED_HOSTS: ${TP_API_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1],api}
     volumes:
       - secrets:/run/tp-secrets:ro
     healthcheck:

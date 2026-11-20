@@ -278,7 +278,23 @@ def lorawan_log(payload: bytes, received_at: datetime) -> Reject | Ignored:
     name = info.get("deviceName")
     node = name if _is_node_name(name) else None
     description = _preview(data.get("description")) or "trame rejouée : compteur de trame déjà reçu"
-    return Reject(LORAWAN, node, received_at, "rejeu", [{"field": "fCnt", "value": None, "message": description}])
+    return Reject(
+        LORAWAN, node, received_at, "rejeu",
+        [{"field": "fCnt", "value": _replayed_f_cnt(data.get("context")), "message": description}],
+    )
+
+
+def _replayed_f_cnt(context: Any) -> int | None:
+    """Compteur de la trame rejouée : ChirpStack le donne en texte dans `context.f_cnt_up`."""
+    raw = context.get("f_cnt_up") if isinstance(context, dict) else None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= 0xFFFFFFFF else None
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit() and len(raw) <= 10:
+        value = int(raw)
+        return value if value <= 0xFFFFFFFF else None
+    return None
 
 
 # ------------------------------------------------------------------- Zigbee

@@ -3,12 +3,17 @@
 
 # Serveur réseau LoRaWAN : échanges avec les passerelles et avec l'application.
 user chirpstack
-topic readwrite eu868/gateway/#
-topic readwrite application/#
+topic read eu868/gateway/+/event/+
+topic read eu868/gateway/+/state/+
+topic write eu868/gateway/+/command/+
+topic write application/+/device/+/event/+
+topic read application/+/device/+/command/+
 
 # Pont des passerelles LoRaWAN.
 user gateway-bridge
-topic readwrite eu868/gateway/#
+topic write eu868/gateway/+/event/+
+topic write eu868/gateway/+/state/+
+topic read eu868/gateway/+/command/+
 
 # Coordinateur Zigbee simulé : publie les états, reçoit les demandes.
 user zigbee-sim
@@ -33,6 +38,7 @@ user api
 topic read iot/#
 topic read application/+/device/+/event/txack
 topic read zigbee2mqtt/bridge/logging
+topic read zigbee2mqtt/+/availability
 topic read thread/+/erreur
 topic read services/#
 topic write application/+/device/+/command/down
