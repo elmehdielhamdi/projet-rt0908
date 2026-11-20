@@ -17,21 +17,29 @@ topic read eu868/gateway/+/command/+
 
 # Coordinateur Zigbee simulé : publie les états, reçoit les demandes.
 user zigbee-sim
-topic write zigbee2mqtt/#
+topic write zigbee2mqtt/+
+topic write zigbee2mqtt/+/availability
+topic write zigbee2mqtt/bridge/#
 topic read zigbee2mqtt/+/get
-topic read zigbee2mqtt/+/set
 
 # Collecteur Thread : publie les mesures lues en CoAP, reçoit les demandes.
 user thread-collector
-topic write thread/#
+topic write thread/+/mesure
+topic write thread/+/erreur
+topic write thread/reseau/noeuds
 topic read thread/+/get
 
 # Ingestion : lit les trois formats d'origine, publie les messages normalisés.
 user ingest
-topic read application/+/device/+/event/#
-topic read zigbee2mqtt/#
-topic read thread/#
-topic write iot/#
+topic read application/+/device/+/event/up
+topic read application/+/device/+/event/log
+topic read zigbee2mqtt/+
+topic read zigbee2mqtt/bridge/devices
+topic read thread/+/mesure
+topic read thread/reseau/noeuds
+topic write iot/+/+/mesure
+topic write iot/rejets
+topic write iot/compteurs
 
 # API : lit les messages normalisés et le suivi des interrogations, publie les commandes.
 user api

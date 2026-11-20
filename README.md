@@ -32,6 +32,14 @@ Pour changer les ports publiés :
 PORT_TABLEAU=8001 PORT_CHIRPSTACK=8091 docker compose up
 ```
 
+Les deux interfaces ne sont joignables que depuis la machine qui exécute Docker. Pour les ouvrir aux autres postes du réseau, il faut publier sur toutes les adresses et déclarer le nom ou l'adresse par lequel la machine sera appelée (ici `192.168.1.20`, à adapter) :
+
+```bash
+ADRESSE_ECOUTE=0.0.0.0 TP_API_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.1.20 docker compose up
+```
+
+Le tableau de bord n'a pas d'authentification : n'ouvrir ces ports que sur un réseau de confiance.
+
 Pour tout arrêter, puis pour repartir de zéro (volumes et secrets supprimés) :
 
 ```bash
@@ -46,7 +54,7 @@ docker compose down -v
 
 - Docker Engine récent avec Compose v2, lancé en mode normal (pas en mode sans privilèges) : le service `thread-gateway` a besoin de la capacité `NET_ADMIN` et du périphérique `/dev/net/tun` pour créer l'interface réseau du maillage Thread. Aucun service n'utilise `privileged`.
 - Développé et testé sur Mac à processeur ARM. Les images se construisent aussi pour x86 ; l'exécution sur x86 n'a pas pu être vérifiée par émulation (la radio simulée d'OpenThread n'y fonctionne pas) et reste à confirmer sur une machine Linux x86.
-- Ports de l'hôte utilisés : 8000 et 8090. Le broker MQTT, la base de données et le port UDP des passerelles ne sont pas publiés.
+- Ports de l'hôte utilisés : 8000 et 8090, sur l'adresse locale `127.0.0.1` seulement. Le broker MQTT, la base de données et le port UDP des passerelles ne sont pas publiés.
 
 ## Ce qui tourne
 
@@ -58,7 +66,8 @@ Dix nœuds, tous simulés : `lora-01` à `lora-03` (LoRaWAN, classe A), `zb-01` 
 | `mosquitto` | Broker MQTT : authentification, droits par topic, persistance |
 | `postgres` | Bases de ChirpStack et de la plateforme |
 | `redis`, `chirpstack`, `gateway-bridge` | Serveur réseau LoRaWAN et pont des passerelles |
-| `chirpstack-init` | Provisionnement de ChirpStack par son API |
+| `chirpstack-init` | Provisionnement de ChirpStack par son API, dont le changement du mot de passe `admin` |
+| `chirpstack-ui` | Relais qui publie l'interface de ChirpStack, démarré seulement après `chirpstack-init` |
 | `lorawan-sim` | Trois nœuds et deux passerelles LoRaWAN simulés, trames chiffrées avec MIC |
 | `zigbee-sim` | Coordinateur et trois nœuds Zigbee simulés, au format Zigbee2MQTT |
 | `thread-leader`, `thread-router`, `thread-ed`, `thread-sed` | Nœuds de la pile OpenThread, chacun avec une ressource CoAP |
