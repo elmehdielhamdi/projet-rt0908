@@ -52,7 +52,7 @@ docker compose down -v
 
 ## Prérequis et limites connues
 
-- Docker Engine récent avec Compose v2, lancé en mode normal (pas en mode sans privilèges) : le service `thread-gateway` a besoin de la capacité `NET_ADMIN` et du périphérique `/dev/net/tun` pour créer l'interface réseau du maillage Thread. Aucun service n'utilise `privileged`.
+- Docker Engine récent avec Compose v2, lancé en mode normal (pas en mode sans privilèges) : le service `thread-gateway` a besoin du périphérique `/dev/net/tun` et de quatre capacités (`NET_ADMIN`, `NET_RAW`, `SETUID`, `SETGID`) pour créer l'interface réseau du maillage Thread. Aucun service n'utilise `privileged`.
 - Développé et testé sur Mac à processeur ARM. Les images se construisent aussi pour x86 ; l'exécution sur x86 n'a pas pu être vérifiée par émulation (la radio simulée d'OpenThread n'y fonctionne pas) et reste à confirmer sur une machine Linux x86.
 - Ports de l'hôte utilisés : 8000 et 8090, sur l'adresse locale `127.0.0.1` seulement. Le broker MQTT, la base de données et le port UDP des passerelles ne sont pas publiés.
 
@@ -71,8 +71,7 @@ Dix nœuds, tous simulés : `lora-01` à `lora-03` (LoRaWAN, classe A), `zb-01` 
 | `lorawan-sim` | Trois nœuds et deux passerelles LoRaWAN simulés, trames chiffrées avec MIC |
 | `zigbee-sim` | Coordinateur et trois nœuds Zigbee simulés, au format Zigbee2MQTT |
 | `thread-leader`, `thread-router`, `thread-ed`, `thread-sed` | Nœuds de la pile OpenThread, chacun avec une ressource CoAP |
-| `thread-gateway` | Nœud OpenThread hôte, qui donne un accès IPv6 au maillage |
-| `thread-collector` | Lit les nœuds Thread en CoAP par leur adresse stable |
+| `thread-gateway` | Nœud OpenThread hôte, qui donne un accès IPv6 au maillage, et collecteur qui lit les nœuds en CoAP par leur adresse stable |
 | `ingest` | Normalise, valide, dédoublonne, stocke et compte les mesures |
 | `api` | API, flux en direct, interrogation des nœuds, tableau de bord |
 
@@ -106,7 +105,7 @@ La liste complète des actions est dans la section 9 de `docs/contrats.md`. Les 
 
 | Dossier | Contenu |
 |---|---|
-| `docs/` | Contrat entre les composants, rapport, maquette de l'interface |
+| `docs/` | Contrat entre les composants, rapport, déroulé de la vidéo, maquette de l'interface |
 | `init/` | Services d'initialisation : secrets, provisionnement de ChirpStack |
 | `config/` | Configuration des logiciels existants (Mosquitto, PostgreSQL, ChirpStack) |
 | `common/` | Bibliothèque Python partagée par nos services |
