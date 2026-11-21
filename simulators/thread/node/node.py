@@ -26,7 +26,7 @@ from iotcommon.constants import THREAD_COAP_RESOURCE
 from iotcommon.logs import setup_logging
 
 from otcli import CliProcess, OtError, OtTimeout
-from sensor import Sensor, encode
+from sensor import RefreshPolicy, Sensor, encode
 from thread_common import (
     SIMCTL_DIR,
     STATUS_PERIOD_S,
@@ -68,8 +68,9 @@ def main() -> int:
     radio_ip = choose_radio_address(local_ipv4_addresses(), cfg.radio_subnet)
 
     # Chaque lecture CoAP servie par le nœud est signalée par la CLI
-    # (« coap request from <adresse> GET ») : on prépare alors une nouvelle
-    # mesure, pour que deux lectures ne renvoient jamais le même couple (e, n).
+    # (« coap request from <adresse> GET ») : CliProcess la compte, et cet
+    # événement réveille la boucle pour préparer aussitôt une nouvelle mesure
+    # (deux lectures ne doivent jamais renvoyer le même couple (e, n)).
     read_served = threading.Event()
 
     def on_async_line(line: str) -> None:
@@ -98,33 +99,48 @@ def main() -> int:
         sensor = Sensor()
         log.info("valeur aléatoire de démarrage e=%s", sensor.epoch)
 
+        policy = RefreshPolicy(SAMPLE_PERIOD_S)
+
         def new_sample() -> None:
-            cli.command(f"coap set {encode(sensor.sample())}")
+            """Pose une nouvelle mesure sur la ressource CoAP."""
+            bad = sensor.bad_next
+            values = sensor.sample()
+            cli.command(f"coap set {encode(values)}")
+            # Compteur de lectures au `Done` de `coap set` : les lectures
+            # comptées au-delà ont servi cette mesure-ci (voir RefreshPolicy).
+            policy.exposed(cli.reads_at_done, time.monotonic(), bad)
+            if bad:
+                log.warning("mesure hors plage exposée (n=%d), jusqu'à sa première lecture", values["n"])
 
         new_sample()
-        last_sample = time.monotonic()
         last_status = 0.0
         previous: dict = {}
+        bad_served_log = False
 
         while not stop.is_set():
             if not cli.alive():
                 log.error("le processus OpenThread s'est arrêté (code %s)", cli.proc.returncode)
                 return 1
 
-            # Scénario « mesure hors plage » déclenché par `simctl bad`.
+            # Scénario « mesure hors plage » déclenché par `simctl bad` : elle
+            # remplace tout de suite la mesure exposée, quelles que soient les
+            # lectures précédentes.
             flag = SIMCTL_DIR / "bad"
             if flag.exists():
                 flag.unlink(missing_ok=True)
                 sensor.bad_next = True
-                log.warning("simctl : la prochaine mesure exposée sera hors plage")
-                new_sample()
-                last_sample = time.monotonic()
-
-            now = time.monotonic()
-            if read_served.is_set() or now - last_sample >= SAMPLE_PERIOD_S:
                 read_served.clear()
                 new_sample()
-                last_sample = now
+                bad_served_log = True
+
+            reads = cli.requests_served
+            if bad_served_log and policy.served(reads):
+                log.warning("mesure hors plage lue par un client CoAP")
+                bad_served_log = False
+            now = time.monotonic()
+            if policy.should_refresh(reads, now):
+                read_served.clear()
+                new_sample()
 
             if now - last_status >= STATUS_PERIOD_S:
                 status = read_status(cli, cfg)

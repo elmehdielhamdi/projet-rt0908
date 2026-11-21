@@ -40,6 +40,11 @@ STATUS_PERIOD_S = 5.0
 STATUS_STALE_S = 15.0
 
 HEALTH_FILE = Path("/tmp/tp-thread-health.json")
+# Écrit par le collecteur (uid 1001), lu par le contrôle de santé de la passerelle.
+COLLECTOR_HEALTH_FILE = Path("/tmp/tp-collector-health.json")
+WPAN_INTERFACE = Path("/sys/class/net/wpan0")
+# Le collecteur doit avoir lu au moins un nœud dans les 30 dernières secondes.
+COLLECTOR_READ_MAX_AGE_S = 30.0
 SIMCTL_DIR = Path("/tmp/tp-simctl")
 
 
@@ -128,14 +133,31 @@ def choose_radio_address(addresses: list[tuple[str, ipaddress.IPv4Interface]], s
 # --------------------------------------------------------------- jeu de paramètres
 
 
+# Paramètres du réseau : lisibles par le propriétaire (les nœuds, uid 1000) et
+# par le groupe 1000 (la passerelle tourne en root avec ce groupe, sans la
+# capacité DAC_OVERRIDE), pas par les autres (le collecteur, uid 1001).
+DATASET_MODE = 0o640
+
+
 def write_private(path: Path, text: str) -> None:
-    """Écriture atomique d'un fichier lisible par son seul propriétaire."""
+    """Écriture atomique d'un fichier réservé au propriétaire et à son groupe."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, DATASET_MODE)
     with os.fdopen(fd, "w") as f:
         f.write(text)
+    os.chmod(tmp, DATASET_MODE)  # indépendant du umask
     os.replace(tmp, path)
+
+
+def fix_dataset_mode(path: Path) -> None:
+    """Un volume créé par une version précédente contient le fichier en mode
+    600 : son propriétaire (un nœud) le passe en 640."""
+    try:
+        if path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o777 != DATASET_MODE:
+            os.chmod(path, DATASET_MODE)
+    except OSError:
+        pass
 
 
 def active_dataset(ot) -> str | None:
@@ -177,6 +199,7 @@ def ensure_dataset(ot, cfg: NodeConfig, forms_network: bool, stop_requested) -> 
         time.sleep(1)
         waited += 1
 
+    fix_dataset_mode(cfg.dataset_file)
     shared = cfg.dataset_file.read_text().strip().lower()
     if current != shared:
         ot.command(f"dataset set active {shared}")
@@ -272,3 +295,31 @@ def health_ok(max_age_s: float = 20.0) -> tuple[bool, str]:
     if status.get("state") not in ("leader", "router", "child"):
         return False, f"nœud non rattaché (état {status.get('state')})"
     return True, f"{status.get('name')} : {status.get('state')}"
+
+
+def collector_health_ok(now: float | None = None) -> tuple[bool, str]:
+    """Santé du collecteur : boucle vivante, connecté au broker, lecture récente."""
+    now = time.time() if now is None else now
+    try:
+        health = json.loads(COLLECTOR_HEALTH_FILE.read_text())
+    except (OSError, ValueError):
+        return False, "collecteur : pas encore d'état"
+    if now - health.get("updated_at", 0) > 20:
+        return False, "collecteur : boucle arrêtée"
+    if not health.get("mqtt_connected"):
+        return False, "collecteur : pas connecté au broker"
+    last_read = health.get("last_read_at")
+    if last_read is None or now - last_read > COLLECTOR_READ_MAX_AGE_S:
+        return False, "collecteur : aucun nœud lu récemment"
+    return True, f"collecteur : dernière lecture il y a {now - last_read:.0f} s"
+
+
+def gateway_health_ok() -> tuple[bool, str]:
+    """Contrôle de santé unique du conteneur de la passerelle."""
+    if not WPAN_INTERFACE.exists():
+        return False, "interface wpan0 absente"
+    ok, message = health_ok()
+    if not ok:
+        return ok, message
+    ok_collector, message_collector = collector_health_ok()
+    return ok_collector, f"{message} ; {message_collector}"

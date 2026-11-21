@@ -28,8 +28,16 @@ from typing import Callable, Sequence
 
 PROMPT = "> "
 ERROR_RE = re.compile(r"^Error (\d+): ?(.*)$")
-# Préfixes des lignes que la CLI imprime d'elle-même, hors de toute commande.
-ASYNC_PREFIXES = ("coap request from", "coap response from")
+# Préfixes des lignes que le serveur et le client CoAP de la CLI impriment
+# d'eux-mêmes, hors de toute commande (src/cli/cli_coap.cpp).
+ASYNC_PREFIXES = (
+    "coap request from",
+    "coap response sent",
+    "coap response from",
+    "coap send response error",
+    "coap receive response error",
+    "coap notification delivery error",
+)
 
 
 class OtError(Exception):
@@ -126,8 +134,20 @@ class CliProcess:
         self.cwd = cwd
         self.on_async_line = on_async_line
         self.proc: subprocess.Popen[str] | None = None
-        self._lines: queue.Queue[str] = queue.Queue()
+        # Chaque ligne reçue est mise en file avec le nombre de lectures CoAP
+        # servies au moment où elle a été lue (voir `reads_at_done`).
+        self._lines: queue.Queue[tuple[str, int]] = queue.Queue()
         self._lock = threading.Lock()
+        # Nombre de lectures CoAP servies par le nœud (lignes « coap request
+        # from … »), compté par le fil de lecture.
+        self.requests_served = 0
+        # Valeur de ce compteur quand le `Done` de la dernière commande a été
+        # lu. La CLI traite les commandes et la radio dans une seule boucle et
+        # écrit sur sa sortie dans l'ordre : une lecture servie AVANT la
+        # commande apparaît avant son `Done`, une lecture servie APRÈS, après.
+        # Après `coap set X`, la mesure X a donc été servie si et seulement si
+        # `requests_served > reads_at_done`.
+        self.reads_at_done = 0
 
     def start(self) -> None:
         self.proc = subprocess.Popen(
@@ -146,10 +166,12 @@ class CliProcess:
         for raw in self.proc.stdout:
             line = strip_prompt(raw.rstrip("\r\n")).strip()
             if is_async_line(line):
+                if line.startswith("coap request from"):
+                    self.requests_served += 1
                 if self.on_async_line is not None:
                     self.on_async_line(line)
                 continue
-            self._lines.put(line)
+            self._lines.put((line, self.requests_served))
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -172,11 +194,13 @@ class CliProcess:
                 if remaining <= 0:
                     raise OtTimeout(f"pas de réponse à « {command} »")
                 try:
-                    received.append(self._lines.get(timeout=remaining))
+                    line, reads = self._lines.get(timeout=remaining)
                 except queue.Empty:
                     continue
+                received.append(line)
                 result = parse_response(command, received)
                 if result is not None:
+                    self.reads_at_done = reads
                     return result
 
     def stop(self, timeout: float = 5.0) -> None:

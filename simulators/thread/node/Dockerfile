@@ -1,4 +1,5 @@
-# Image partagée par tous les nœuds Thread (th-01 à th-04) et par la passerelle.
+# Image partagée par tous les nœuds Thread (th-01 à th-04) et par la passerelle
+# (qui fait aussi tourner le collecteur, sous un utilisateur distinct).
 #
 # Étape 1 : construction d'OpenThread à partir d'une version figée des sources
 # officielles (étiquette + condensé de commit vérifié), pour la plate-forme
@@ -55,18 +56,27 @@ RUN apt-get update \
 
 COPY --from=build /out/ /usr/local/bin/
 
-# Bibliothèque partagée du projet (constantes du contrat, journaux).
+# Bibliothèque partagée du projet (constantes du contrat, journaux, MQTT) et
+# client CoAP du collecteur.
 COPY common /tmp/common
-RUN pip install --no-cache-dir /tmp/common && rm -rf /tmp/common
+RUN pip install --no-cache-dir /tmp/common aiocoap==0.4.17 && rm -rf /tmp/common
 
-# Utilisateur non privilégié pour les nœuds simulés. La passerelle tourne en
-# root (user: root dans Compose) car ot-daemon doit créer l'interface wpan0,
-# avec la seule capacité NET_ADMIN.
+# Utilisateurs :
+# - thread (1000) : nœuds simulés ; propriétaire du volume partagé ;
+# - collector (1001) : collecteur, lancé par la passerelle ; pas dans le
+#   groupe 1000, donc sans accès aux paramètres du réseau (mode 640).
+# La passerelle tourne en root avec le groupe 1000 (user: "0:1000" dans
+# Compose) et peu de capacités : NET_ADMIN pour wpan0, SETUID/SETGID pour
+# lancer le collecteur. Le volume est inscriptible par le groupe (775) pour
+# qu'elle y crée son dossier sans la capacité DAC_OVERRIDE.
 RUN useradd --uid 1000 --create-home thread \
-    && mkdir -p /var/lib/tp-thread && chown thread:thread /var/lib/tp-thread
+    && useradd --uid 1001 --no-create-home --home-dir /tmp collector \
+    && mkdir -p /var/lib/tp-thread && chown thread:thread /var/lib/tp-thread \
+    && chmod 0775 /var/lib/tp-thread
 
 WORKDIR /app
 COPY simulators/thread/node/*.py /app/
+COPY simulators/thread/collector/*.py /app/collector/
 COPY simulators/thread/node/simctl /usr/local/bin/simctl
 RUN chmod 0755 /usr/local/bin/simctl
 

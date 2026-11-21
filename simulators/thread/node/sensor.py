@@ -67,6 +67,44 @@ class Sensor:
         return values
 
 
+class RefreshPolicy:
+    """Quand remplacer la mesure exposée par le serveur CoAP du nœud ?
+
+    - dès qu'une lecture l'a servie (deux lectures ne doivent jamais renvoyer
+      le même couple (e, n), sinon l'ingestion écarte la seconde comme doublon) ;
+    - sinon au bout de `period_s` secondes ;
+    - sauf pour une mesure hors plage (`simctl bad`) : elle reste exposée
+      jusqu'à ce qu'une lecture l'ait réellement servie, sinon le scénario de
+      rejet pourrait ne jamais être observé (terminal endormi lu rarement,
+      lecture déjà signalée au moment où la mesure hors plage est posée).
+
+    Les lectures sont repérées par le compteur de lectures servies du nœud :
+    `exposed()` reçoit sa valeur au moment où la nouvelle mesure a été posée
+    (le `Done` de `coap set`), `should_refresh()` sa valeur courante.
+    """
+
+    def __init__(self, period_s: float):
+        self.period_s = period_s
+        self.reads_at_exposure = 0
+        self.exposed_at = 0.0
+        self.bad = False
+
+    def exposed(self, reads_at_exposure: int, now: float, bad: bool) -> None:
+        self.reads_at_exposure = reads_at_exposure
+        self.exposed_at = now
+        self.bad = bad
+
+    def served(self, reads_now: int) -> bool:
+        return reads_now > self.reads_at_exposure
+
+    def should_refresh(self, reads_now: int, now: float) -> bool:
+        if self.served(reads_now):
+            return True
+        if self.bad:
+            return False
+        return now - self.exposed_at >= self.period_s
+
+
 def encode(values: dict) -> str:
     """Encode la mesure en JSON compact, sans espace, en vérifiant la taille."""
     text = json.dumps(values, separators=(",", ":"), ensure_ascii=True)

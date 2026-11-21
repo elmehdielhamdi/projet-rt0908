@@ -1,12 +1,13 @@
 """Collecteur Thread : lit les nœuds en CoAP sur IPv6 et publie sur MQTT.
 
-Le collecteur partage l'espace réseau de la passerelle (`network_mode:
-service:thread-gateway`) : il voit l'interface `wpan0` créée par ot-daemon et
-la route vers le préfixe maillage local. Une lecture est donc un vrai `GET`
+Le collecteur tourne dans le conteneur de la passerelle (lancé et surveillé
+par `gateway.py`, sous un utilisateur non privilégié distinct) : il voit
+l'interface `wpan0` créée par ot-daemon et la route vers le préfixe maillage
+local. Une lecture est donc un vrai `GET`
 CoAP (aiocoap, UDP/IPv6, port 5683) envoyé à l'adresse stable (ML-EID) du
 nœud, qui traverse la pile OpenThread de la passerelle puis la radio simulée.
 
-- toutes les 5 s : lecture de chaque nœud présent, publication sur
+- toutes les 5 s : lecture de chaque nœud présent (1 s après un échec), publication sur
   `thread/{nom}/mesure` ; liste des nœuds sur `thread/reseau/noeuds` (retenu) ;
 - sur `thread/{nom}/get` : lecture immédiate confirmable, puis mesure avec
   `query_token`, ou `thread/{nom}/erreur` en cas d'échec.
@@ -59,9 +60,11 @@ POLL_TIMEOUT_S = 6.0
 # (attente d'une lecture périodique en cours comprise).
 QUERY_BUDGET_S = QUERY_TIMEOUTS_S["thread"] - 2.0
 DIRECTORY = Path(os.environ.get("THREAD_DIRECTORY", "/var/lib/tp-thread/nodes"))
-INTERFACE = Path("/sys/class/net/wpan0")
-INTERFACE_LOST_EXIT_S = 10.0
-HEALTH_FILE = Path("/tmp/tp-collector-health")
+# Après un échec (passerelle qui vient de redémarrer, nœud qui se rattache),
+# on réessaie au bout d'1 s plutôt que d'attendre la période suivante : les
+# nœuds retrouvent ainsi une mesure bien avant le seuil « perdu » (15 s).
+RETRY_AFTER_FAILURE_S = 1.0
+HEALTH_FILE = Path(os.environ.get("THREAD_COLLECTOR_HEALTH", "/tmp/tp-collector-health.json"))
 
 log = setup_logging(USER)
 # Les messages internes d'aiocoap (retransmissions, accusés en double d'un
@@ -94,6 +97,8 @@ class Collector:
         self.reachable: dict[str, bool | None] = {name: None for name in THREAD_NODES}
         self.nodes_payload: str | None = None
         self.tasks: set[asyncio.Task] = set()
+        self.next_poll: dict[str, float] = {name: 0.0 for name in THREAD_NODES}
+        self.last_read_at: float | None = None  # dernière lecture CoAP réussie (horloge murale)
 
     # ------------------------------------------------------------ MQTT
 
@@ -144,6 +149,8 @@ class Collector:
 
     def mark(self, name: str, ok: bool, reason: str = "") -> None:
         """Journalise seulement les changements de joignabilité d'un nœud."""
+        if ok:
+            self.last_read_at = time.time()
         if self.reachable[name] != ok:
             if ok:
                 log.info("%s joignable en CoAP (%s)", name, self.entries[name]["mleid"])
@@ -159,12 +166,16 @@ class Collector:
 
     async def poll(self, name: str) -> None:
         """Lecture périodique d'un nœud."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         async with self.locks[name]:
             try:
                 values, rtt_ms = await self.coap_get(self.entries[name], POLL_TIMEOUT_S)
-            except Exception as exc:  # nœud injoignable : on réessaiera à la prochaine période
+            except Exception as exc:  # nœud injoignable : nouvel essai dans 1 s
                 self.mark(name, False, describe(exc))
+                self.next_poll[name] = loop.time() + RETRY_AFTER_FAILURE_S
                 return
+        self.next_poll[name] = started + POLL_PERIOD_S
         self.mark(name, True)
         if values in self.seen[name]:
             return  # déjà publiée (par une interrogation)
@@ -231,29 +242,54 @@ class Collector:
 
     # ------------------------------------------------------------ boucle
 
+    def write_health(self) -> None:
+        """État lu par le contrôle de santé du conteneur (`simctl health`)."""
+        health = {
+            "updated_at": time.time(),
+            "mqtt_connected": self.client.is_connected(),
+            "last_read_at": self.last_read_at,
+        }
+        tmp = HEALTH_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(health))
+        os.replace(tmp, HEALTH_FILE)
+
     async def run(self, stop: asyncio.Event) -> int:
+        """Boucle principale, cadencée à la seconde : chaque nœud présent est
+        lu quand son heure est venue (5 s après la lecture précédente réussie,
+        1 s après un échec), au plus une lecture à la fois par nœud."""
         loop = asyncio.get_running_loop()
-        missing_since: float | None = None
+        last_directory = 0.0
+        present: list[str] = []
         while not stop.is_set():
-            started = loop.time()
-            # Sans wpan0, la passerelle a redémarré : notre espace réseau est
-            # périmé. On s'arrête pour que Docker nous relance dans le nouveau.
-            if INTERFACE.exists():
-                missing_since = None
-            else:
-                missing_since = missing_since or started
-                if started - missing_since > INTERFACE_LOST_EXIT_S:
-                    log.error("interface wpan0 absente depuis %.0f s : redémarrage", started - missing_since)
-                    return 1
-            for name in self.refresh_directory():
-                if not self.locks[name].locked():
+            now = loop.time()
+            if now - last_directory >= 1.0:
+                present = self.refresh_directory()
+                last_directory = now
+            for name in present:
+                if now >= self.next_poll[name] and not self.locks[name].locked():
                     self.spawn(self.poll(name))
-            HEALTH_FILE.write_text(str(time.time()))
+            self.write_health()
             try:
-                await asyncio.wait_for(stop.wait(), max(POLL_PERIOD_S - (loop.time() - started), 0.1))
+                await asyncio.wait_for(stop.wait(), 1.0)
             except asyncio.TimeoutError:
                 pass
         return 0
+
+
+def watch_stdin(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """Arrêt demandé par le superviseur (gateway.py) : il ferme notre entrée
+    standard. Cela marche aussi si le superviseur disparaît brutalement."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return
+    fd = sys.stdin.fileno()
+
+    def on_readable() -> None:
+        if not os.read(fd, 1024):  # fin de fichier : tube fermé
+            loop.remove_reader(fd)
+            log.info("arrêt demandé par la passerelle")
+            stop.set()
+
+    loop.add_reader(fd, on_readable)
 
 
 async def main() -> int:
@@ -261,9 +297,11 @@ async def main() -> int:
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    watch_stdin(loop, stop)
 
     context = await aiocoap.Context.create_client_context()
     collector: Collector | None = None
+    HEALTH_FILE.unlink(missing_ok=True)  # pas d'état d'une exécution précédente
 
     def on_message(topic: str, payload: bytes) -> None:  # fil de paho → boucle asyncio
         loop.call_soon_threadsafe(collector.on_get, topic, payload)
@@ -284,7 +322,7 @@ async def main() -> int:
     await asyncio.gather(*collector.tasks, return_exceptions=True)
     await context.shutdown()
     mqtt.stop(client, USER)
-    log.info("arrêt propre" if code == 0 else "arrêt, Docker va relancer le collecteur")
+    log.info("arrêt propre")
     return code
 
 

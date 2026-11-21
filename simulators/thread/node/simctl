@@ -17,7 +17,13 @@ import sys
 
 sys.path.insert(0, "/app")
 
-from thread_common import HEALTH_FILE, SIMCTL_DIR, health_ok  # noqa: E402
+from thread_common import (  # noqa: E402
+    HEALTH_FILE,
+    SIMCTL_DIR,
+    collector_health_ok,
+    gateway_health_ok,
+    health_ok,
+)
 
 USAGE = "usage : simctl bad [nœud] | status | health"
 
@@ -33,6 +39,9 @@ def main(argv: list[str]) -> int:
         return 2
 
     if action == "bad":
+        if os.environ.get("THREAD_ROLE") == "gateway":
+            print("la passerelle n'a pas de capteur", file=sys.stderr)
+            return 2
         SIMCTL_DIR.mkdir(parents=True, exist_ok=True)
         (SIMCTL_DIR / "bad").touch()
         print(f"{own_name} : la prochaine mesure exposée sera hors plage")
@@ -43,9 +52,12 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError):
             print("pas encore d'état")
             return 1
+        if os.environ.get("THREAD_ROLE") == "gateway":
+            print(collector_health_ok()[1])
         return 0
     if action == "health":
-        ok, message = health_ok()
+        # La passerelle vérifie en plus wpan0 et son collecteur.
+        ok, message = gateway_health_ok() if os.environ.get("THREAD_ROLE") == "gateway" else health_ok()
         print(message)
         return 0 if ok else 1
     print(USAGE, file=sys.stderr)
