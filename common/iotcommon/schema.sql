@@ -1,5 +1,4 @@
--- Schéma de la base `platform` (contrat, section 8).
--- Idempotent : peut être rejoué à chaque démarrage de l'ingestion.
+-- Schéma de la base `platform`, rejoué sans risque à chaque démarrage de l'ingestion.
 
 CREATE TABLE IF NOT EXISTS nodes (
     node        TEXT PRIMARY KEY,

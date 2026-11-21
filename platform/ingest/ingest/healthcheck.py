@@ -1,9 +1,4 @@
-"""Contrôle de santé du conteneur : `python -m ingest.healthcheck` (code 0 si sain).
-
-Le fil de traitement écrit toutes les 5 s un fichier de santé après avoir
-vérifié la base. Le service est sain si ce fichier est récent et si le client
-MQTT est connecté. Un fil de traitement bloqué (base absente) cesse de l'écrire.
-"""
+"""Contrôle de santé : `python -m ingest.healthcheck` (0 si fichier de santé récent et MQTT connecté)."""
 
 from __future__ import annotations
 
@@ -12,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-# Écrit par le fil de traitement (service.py). Module sans dépendance lourde : il est lancé souvent.
+# Écrit toutes les 5 s par le fil de traitement ; un fil bloqué cesse de l'écrire.
 HEALTH_FILE = Path("/tmp/ingest-health.json")
 MAX_AGE_S = 30
 

@@ -1,16 +1,5 @@
-"""Capteur simulé d'un nœud Thread et charge utile CoAP de la ressource /sensor.
-
-Charge (contrat, section 4.3), JSON compact sans espace :
-    {"t":20.4,"h":49.0,"p":1013.0,"b":100,"n":57,"e":"a1b2c3"}
-
-- `t`, `h`, `p`, `b` : température, humidité, pression, batterie ;
-- `n` : compteur de mesures du nœud, incrémenté à chaque nouvelle mesure ;
-- `e` : valeur aléatoire tirée au démarrage du nœud.
-Le couple (`e`, `n`) identifie une mesure (dédoublonnage par l'ingestion).
-
-La ligne de commande OpenThread découpe les arguments sur les espaces : la
-charge ne doit donc contenir aucun espace, ce que garantit le JSON compact.
-"""
+"""Capteur simulé d'un nœud Thread et charge JSON de la ressource CoAP /sensor.
+Le couple (`e`, `n`) identifie une mesure : `e` est tiré au démarrage, `n` compte les mesures."""
 
 from __future__ import annotations
 
@@ -18,10 +7,9 @@ import json
 import random
 import secrets
 
-from iotcommon.constants import RANGES  # plages valides (contrat, section 2)
+from iotcommon.constants import RANGES
 
-# Taille maximale de la ressource CoAP de la CLI, relevée à 128 octets dans le
-# Dockerfile (kMaxBufferSize) ; une place est réservée au zéro final.
+# Limite de la ressource CoAP de la CLI, relevée à 128 dans le Dockerfile, moins le zéro final.
 MAX_PAYLOAD = 127
 
 # Valeur hors plage utilisée par `simctl bad` (température > 60 °C).
@@ -47,7 +35,6 @@ class Sensor:
         self.bad_next = False
 
     def sample(self) -> dict:
-        """Nouvelle mesure : `n` augmente de 1, les valeurs évoluent un peu."""
         self.count += 1
         self.temperature = _clamp(self.temperature + self.rng.gauss(0, 0.15), "temperature")
         self.humidity = _clamp(self.humidity + self.rng.gauss(0, 0.4), "humidity")
@@ -68,20 +55,7 @@ class Sensor:
 
 
 class RefreshPolicy:
-    """Quand remplacer la mesure exposée par le serveur CoAP du nœud ?
-
-    - dès qu'une lecture l'a servie (deux lectures ne doivent jamais renvoyer
-      le même couple (e, n), sinon l'ingestion écarte la seconde comme doublon) ;
-    - sinon au bout de `period_s` secondes ;
-    - sauf pour une mesure hors plage (`simctl bad`) : elle reste exposée
-      jusqu'à ce qu'une lecture l'ait réellement servie, sinon le scénario de
-      rejet pourrait ne jamais être observé (terminal endormi lu rarement,
-      lecture déjà signalée au moment où la mesure hors plage est posée).
-
-    Les lectures sont repérées par le compteur de lectures servies du nœud :
-    `exposed()` reçoit sa valeur au moment où la nouvelle mesure a été posée
-    (le `Done` de `coap set`), `should_refresh()` sa valeur courante.
-    """
+    """Décide quand remplacer la mesure exposée, d'après le compteur de lectures servies."""
 
     def __init__(self, period_s: float):
         self.period_s = period_s
@@ -98,15 +72,17 @@ class RefreshPolicy:
         return reads_now > self.reads_at_exposure
 
     def should_refresh(self, reads_now: int, now: float) -> bool:
+        # Une mesure déjà lue serait écartée comme doublon par l'ingestion.
         if self.served(reads_now):
             return True
+        # Hors plage : gardée jusqu'à sa 1re lecture, sinon un terminal endormi lu rarement la raterait.
         if self.bad:
             return False
         return now - self.exposed_at >= self.period_s
 
 
 def encode(values: dict) -> str:
-    """Encode la mesure en JSON compact, sans espace, en vérifiant la taille."""
+    """JSON compact : la CLI coupe ses arguments sur les espaces, donc aucun espace permis."""
     text = json.dumps(values, separators=(",", ":"), ensure_ascii=True)
     if " " in text or len(text) > MAX_PAYLOAD:
         raise ValueError(f"charge CoAP invalide ({len(text)} octets) : {text}")

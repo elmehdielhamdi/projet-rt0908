@@ -1,13 +1,6 @@
 #!/bin/sh
-# Point d'entrée du conteneur ChirpStack.
-#
-# ChirpStack ne sait pas lire un secret dans un fichier, mais remplace les
-# `$NOM` de sa configuration par les variables d'environnement. Ce script lit
-# donc les secrets dans le volume (monté en lecture seule), les exporte, puis
-# remplace le shell par ChirpStack (exec : ChirpStack reçoit directement SIGTERM).
-#
-# Les noms TP_CS_* ont été choisis pour qu'aucun ne soit le préfixe d'un autre :
-# ChirpStack fait un simple remplacement de texte.
+# Exporte les secrets : ChirpStack ne lit pas de fichier, mais remplace les $NOM de sa config par l'environnement.
+# Aucun nom TP_CS_* n'est le préfixe d'un autre, car ce remplacement est textuel.
 set -eu
 
 S=/run/tp-secrets

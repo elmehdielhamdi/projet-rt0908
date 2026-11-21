@@ -1,18 +1,4 @@
-"""Accès à la base `platform` (contrat, section 8) : l'API lit tout et n'écrit que `queries`.
-
-Une seule connexion asynchrone (psycopg 3), protégée par un verrou : les
-requêtes de l'API sont courtes et peu nombreuses, une file d'attente suffit.
-
-Base indisponible : toute requête lève `DbUnavailable`, que les routes
-traduisent en réponse 503. La reconnexion est tentée au plus tôt après un
-délai aléatoire croissant (1 s, 2 s, 4 s… plafonné à 5 s) : pendant ce délai,
-les requêtes échouent tout de suite au lieu d'attendre chacune le délai de
-connexion. Tables absentes (l'ingestion ne les a pas encore créées) : même
-traitement, avec un message explicite.
-
-Toutes les requêtes SQL sont paramétrées (`%s`) : aucune valeur reçue n'est
-recopiée dans le texte SQL.
-"""
+"""Accès à la base `platform` : l'API lit tout et n'écrit que `queries`."""
 
 from __future__ import annotations
 
@@ -37,7 +23,7 @@ RETRY_MAX_S = 5.0
 
 
 class DbUnavailable(Exception):
-    """Base injoignable ou pas encore prête. Le message est destiné à l'utilisateur."""
+    """Base injoignable ou pas prête ; le message est montré à l'utilisateur."""
 
 
 MSG_DOWN = "Base de données indisponible, nouvel essai automatique dans quelques secondes"
@@ -50,9 +36,7 @@ class Database:
         self.lock = asyncio.Lock()
         self.retry_at = 0.0  # instant (monotone) avant lequel on ne retente pas
         self.delay = 1.0
-        self.available = False  # dernier état connu, pour /api/health et les journaux
-
-    # ------------------------------------------------------------ connexion
+        self.available = False
 
     async def _connection(self) -> psycopg.AsyncConnection:
         if self.conn is not None and not self.conn.closed:
@@ -97,8 +81,7 @@ class Database:
     async def _run(self, sql: str, params: tuple | dict | None = None, fetch: bool = True) -> list[dict[str, Any]]:
         """Exécute une requête ; traduit les pannes en `DbUnavailable`."""
         async with self.lock:
-            # Deux essais : une connexion coupée (base redémarrée) n'est découverte
-            # qu'à la requête suivante ; on se reconnecte alors une fois tout de suite.
+            # Deux essais : une connexion coupée ne se voit qu'à la requête suivante.
             for attempt in (1, 2):
                 conn = await self._connection()
                 try:
@@ -113,8 +96,6 @@ class Database:
                         raise DbUnavailable(MSG_DOWN) from None
                     log.warning("connexion à la base perdue (%s), reconnexion", type(exc).__name__)
             raise AssertionError("inaccessible")
-
-    # ------------------------------------------------------------ lectures
 
     async def nodes(self) -> list[dict[str, Any]]:
         return await self._run(
@@ -131,7 +112,7 @@ class Database:
         return rows[0] if rows else None
 
     async def history(self, node: str, minutes: int, limit: int) -> list[dict[str, Any]]:
-        """Les `limit` mesures les plus récentes des `minutes` dernières minutes, de la plus ancienne à la plus récente."""
+        """Les `limit` dernières mesures sur `minutes` minutes, de la plus ancienne à la plus récente."""
         return await self._run(
             "SELECT received_at, temperature, humidity, pressure, battery, link FROM ("
             "  SELECT received_at, temperature, humidity, pressure, battery, link FROM measurements"
@@ -167,7 +148,6 @@ class Database:
         return rows[0] if rows else None
 
     async def active_queries(self) -> list[dict[str, Any]]:
-        """Demandes encore actives en base (à reprendre au démarrage)."""
         return await self._run(
             "SELECT id, node, network, token, state, detail, created_at, updated_at, expires_at, duration_ms"
             " FROM queries WHERE state = ANY(%s) ORDER BY created_at",
@@ -175,11 +155,7 @@ class Database:
         )
 
     async def find_response(self, query: Query) -> Any:
-        """Heure de réception d'une mesure stockée qui répond déjà à la demande, ou None.
-
-        Sert à la reprise : la réponse a pu arriver pendant que l'API était arrêtée.
-        Zigbee : première mesure du nœud reçue après la demande ; sinon même jeton.
-        """
+        """Heure d'une réponse arrivée pendant que l'API était arrêtée, ou None."""
         if query.network == "zigbee":
             sql = (
                 "SELECT received_at FROM measurements WHERE node = %s AND received_at > %s"
@@ -195,10 +171,8 @@ class Database:
         rows = await self._run(sql, params)
         return rows[0]["received_at"] if rows else None
 
-    # ------------------------------------------------------------ écriture
-
     async def save_query(self, query: Query) -> None:
-        """Crée ou met à jour une demande (idempotent : on écrit l'état complet)."""
+        """Crée ou met à jour une demande (on écrit l'état complet)."""
         await self._run(
             "INSERT INTO queries (id, node, network, token, state, detail, created_at, updated_at, expires_at, duration_ms)"
             " VALUES (%(id)s, %(node)s, %(network)s, %(token)s, %(state)s, %(detail)s,"

@@ -1,30 +1,23 @@
-"""Point d'entrée du simulateur LoRaWAN : deux passerelles, trois nœuds classe A.
-
-Identifiants et clés : `lorawan/devices.json` du volume de secrets (le même
-fichier sert à provisionner ChirpStack). Le simulateur démarre une fois le
-provisionnement terminé (`depends_on` dans docker-compose.yml) ; si ChirpStack
-n'est pas prêt pour autant, les nœuds réessaient leur activation sans fin.
-"""
+"""Point d'entrée du simulateur LoRaWAN : deux passerelles et trois nœuds, lus dans `lorawan/devices.json`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
 import signal
 
 from iotcommon.logs import setup_logging
 from iotcommon.secrets import read_secret
 
-from .control import Controller
+from . import simctl
 from .gateway import Gateway
 from .node import PERIOD_S, Node
 from .radio import Radio
 
 log = setup_logging("lorawan-sim")
 
-BRIDGE_HOST = os.environ.get("TP_GATEWAY_BRIDGE_HOST", "gateway-bridge")
-BRIDGE_PORT = int(os.environ.get("TP_GATEWAY_BRIDGE_PORT", "1700"))
+BRIDGE_HOST = "gateway-bridge"
+BRIDGE_PORT = 1700
 
 
 async def run() -> None:
@@ -37,12 +30,11 @@ async def run() -> None:
     radio.nodes = nodes
 
     gateway_tasks = [asyncio.create_task(gw.run(), name=gw.name) for gw in gateways]
-    # Les nœuds démarrent après les passerelles (enregistrement auprès du
-    # Gateway Bridge), étalés sur une période pour ne pas émettre ensemble.
+    # Nœuds après les passerelles, étalés sur une période pour ne pas émettre ensemble.
     for i, node in enumerate(nodes):
         node.start(initial_delay=3 + i * PERIOD_S / len(nodes))
 
-    server = await Controller(nodes, gateways).serve()
+    server = await simctl.serve(nodes, gateways)
     log.info("simulateur démarré : %d passerelles, %d nœuds", len(gateways), len(nodes))
 
     stop = asyncio.Event()

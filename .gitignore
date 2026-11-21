@@ -3,11 +3,9 @@
 .env.*
 *.pem
 *.key
-# Un éventuel dossier « secrets » à la racine seulement : le motif sans barre
-# initiale exclurait aussi init/secrets/, qui contient le script de génération.
+# Barre initiale obligatoire : sinon init/secrets/, qui contient le script de génération, serait exclu.
 /secrets/
 
-# Python
 __pycache__/
 *.py[cod]
 .venv/
@@ -16,7 +14,6 @@ __pycache__/
 build/
 dist/
 
-# Systèmes et éditeurs
 .DS_Store
 .idea/
 .vscode/

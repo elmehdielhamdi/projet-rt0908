@@ -1,12 +1,5 @@
-# Configuration de ChirpStack Gateway Bridge v4 (TP IoT).
-#
-# Rôle : traduire le protocole UDP de Semtech (port 1700), parlé par les
-# passerelles simulées, en messages MQTT pour ChirpStack, et inversement.
-# Modèle complet : `chirpstack-gateway-bridge configfile`.
-#
-# Le mot de passe MQTT n'est pas écrit ici : entrypoint.sh l'exporte dans
-# INTEGRATION__MQTT__AUTH__GENERIC__PASSWORD, qui remplace la valeur vide
-# ci-dessous (« . » du nom de clé devient « __ » dans le nom de variable).
+# Gateway Bridge v4 : traduit l'UDP Semtech (port 1700) des passerelles en MQTT pour ChirpStack, et inversement.
+# password="" est remplacé par INTEGRATION__MQTT__AUTH__GENERIC__PASSWORD, exportée par entrypoint.sh.
 
 [general]
   # 4 = info
@@ -17,16 +10,14 @@
 
   [backend.semtech_udp]
     udp_bind="0.0.0.0:1700"
-    # Utiliser l'heure de réception fournie par la passerelle (champ « time »).
     fake_rx_time=false
-    # Une passerelle qui n'envoie plus de PULL_DATA est oubliée après 1 min.
     connection_timeout_duration="1m0s"
 
 [integration]
   marshaler="protobuf"
 
   [integration.mqtt]
-    # Préfixe « eu868 » : doit correspondre à topic_prefix de region_eu868.toml.
+    # Préfixe eu868 : doit être le même que topic_prefix dans region_eu868.toml.
     event_topic_template="eu868/gateway/{{ .GatewayID }}/event/{{ .EventType }}"
     state_topic_template="eu868/gateway/{{ .GatewayID }}/state/{{ .StateType }}"
     command_topic_template="eu868/gateway/{{ .GatewayID }}/command/#"
@@ -41,12 +32,9 @@
         password=""
         qos=1
         clean_session=true
-        # Identifiant client laissé vide (aléatoire) : le Gateway Bridge essaie
-        # de lire un identifiant fixe comme un EUI de passerelle et journalise
-        # un avertissement s'il n'en est pas un. Sans effet avec clean_session=true.
+        # Vide (aléatoire) : un identifiant fixe serait lu comme un EUI de passerelle, avec un avertissement.
         client_id=""
 
-# Métriques Prometheus, en local seulement : servent au healthcheck.
 [metrics]
   [metrics.prometheus]
     endpoint_enabled=true

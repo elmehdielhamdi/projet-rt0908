@@ -1,21 +1,4 @@
-"""Pilotage de la ligne de commande OpenThread (CLI).
-
-Deux façons de parler à un nœud OpenThread, avec la même interface `command()` :
-
-- `CliProcess` : un nœud simulé `ot-cli-ftd` / `ot-cli-mtd`, lancé comme
-  sous-processus. On écrit les commandes sur son entrée standard et on lit les
-  réponses sur sa sortie standard. Attention : le nœud s'arrête dès que son
-  entrée standard est fermée (fin de fichier), il faut donc la garder ouverte
-  pendant toute la vie du nœud.
-- `OtCtl` : le nœud hôte `ot-daemon` de la passerelle, interrogé par l'outil
-  `ot-ctl` (une exécution par commande, via le socket Unix du démon).
-
-Une réponse de la CLI se termine toujours par `Done` (succès) ou par
-`Error <code>: <message>` (échec). Les lignes asynchrones (par exemple
-« coap request from … » quand un client lit la ressource CoAP) peuvent
-arriver à tout moment : elles sont transmises à un rappel et ne font pas
-partie de la réponse.
-"""
+"""Pilotage de la CLI OpenThread : nœud simulé (sous-processus) ou ot-daemon (via ot-ctl)."""
 
 from __future__ import annotations
 
@@ -28,8 +11,7 @@ from typing import Callable, Sequence
 
 PROMPT = "> "
 ERROR_RE = re.compile(r"^Error (\d+): ?(.*)$")
-# Préfixes des lignes que le serveur et le client CoAP de la CLI impriment
-# d'eux-mêmes, hors de toute commande (src/cli/cli_coap.cpp).
+# Lignes que la CLI imprime à tout moment (CoAP) : elles ne font pas partie des réponses.
 ASYNC_PREFIXES = (
     "coap request from",
     "coap response sent",
@@ -41,8 +23,6 @@ ASYNC_PREFIXES = (
 
 
 class OtError(Exception):
-    """Une commande OpenThread a répondu `Error <code>: <message>`."""
-
     def __init__(self, command: str, code: int, message: str):
         super().__init__(f"« {command} » : erreur {code} ({message})")
         self.command = command
@@ -55,7 +35,6 @@ class OtTimeout(Exception):
 
 
 def strip_prompt(line: str) -> str:
-    """Retire l'invite `> ` (éventuellement répétée) en tête de ligne."""
     while line.startswith(PROMPT):
         line = line[len(PROMPT):]
     if line == ">":
@@ -68,13 +47,7 @@ def is_async_line(line: str) -> bool:
 
 
 def parse_response(command: str, lines: Sequence[str]) -> list[str] | None:
-    """Analyse les lignes reçues après l'envoi de `command`.
-
-    Renvoie la liste des lignes utiles si la réponse est complète (`Done`),
-    lève `OtError` si elle se termine par une erreur, et renvoie `None` si la
-    réponse n'est pas encore complète. L'écho de la commande et les lignes
-    vides sont ignorés.
-    """
+    """Lignes utiles si la réponse finit par `Done`, OtError si `Error`, None si incomplète."""
     body: list[str] = []
     echo_skipped = False
     for raw in lines:
@@ -93,32 +66,16 @@ def parse_response(command: str, lines: Sequence[str]) -> list[str] | None:
     return None
 
 
-# --------------------------------------------------------------- interprétation
-
-
 def parse_single(lines: Sequence[str]) -> str:
-    """Première ligne d'une réponse à une valeur (`state`, `rloc16`, …)."""
     if not lines:
         raise ValueError("réponse vide")
     return lines[0].strip()
 
 
-def parse_rloc16(lines: Sequence[str]) -> str:
-    """`rloc16` répond par exemple `8c02` ou `0x8c02` : on normalise en `0x8c02`."""
-    value = parse_single(lines).lower()
-    if value.startswith("0x"):
-        value = value[2:]
-    return f"0x{int(value, 16):04x}"
-
-
 def parse_ipv6(lines: Sequence[str]) -> str:
-    """Adresse IPv6 renvoyée par `ipaddr mleid`, avec contrôle de format."""
     import ipaddress
 
     return str(ipaddress.IPv6Address(parse_single(lines)))
-
-
-# --------------------------------------------------------------- nœud simulé
 
 
 class CliProcess:
@@ -134,19 +91,12 @@ class CliProcess:
         self.cwd = cwd
         self.on_async_line = on_async_line
         self.proc: subprocess.Popen[str] | None = None
-        # Chaque ligne reçue est mise en file avec le nombre de lectures CoAP
-        # servies au moment où elle a été lue (voir `reads_at_done`).
         self._lines: queue.Queue[tuple[str, int]] = queue.Queue()
         self._lock = threading.Lock()
-        # Nombre de lectures CoAP servies par le nœud (lignes « coap request
-        # from … »), compté par le fil de lecture.
+        # Une ligne « coap request from … » = une lecture CoAP servie par le nœud.
         self.requests_served = 0
-        # Valeur de ce compteur quand le `Done` de la dernière commande a été
-        # lu. La CLI traite les commandes et la radio dans une seule boucle et
-        # écrit sur sa sortie dans l'ordre : une lecture servie AVANT la
-        # commande apparaît avant son `Done`, une lecture servie APRÈS, après.
-        # Après `coap set X`, la mesure X a donc été servie si et seulement si
-        # `requests_served > reads_at_done`.
+        # Compteur au `Done` de la dernière commande. La CLI écrit dans l'ordre :
+        # après `coap set X`, X a été lue si et seulement si requests_served > reads_at_done.
         self.reads_at_done = 0
 
     def start(self) -> None:
@@ -177,7 +127,6 @@ class CliProcess:
         return self.proc is not None and self.proc.poll() is None
 
     def command(self, command: str, timeout: float = 5.0) -> list[str]:
-        """Envoie une commande et attend sa réponse complète."""
         if not self.alive():
             raise OtTimeout("le processus du nœud est arrêté")
         assert self.proc is not None and self.proc.stdin is not None
@@ -204,7 +153,6 @@ class CliProcess:
                     return result
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Arrêt propre : SIGTERM (le nœud le gère), puis SIGKILL si besoin."""
         if not self.alive():
             return
         assert self.proc is not None
@@ -214,9 +162,6 @@ class CliProcess:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
-
-
-# --------------------------------------------------------------- nœud hôte
 
 
 class OtCtl:

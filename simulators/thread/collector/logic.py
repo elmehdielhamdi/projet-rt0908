@@ -1,11 +1,4 @@
-"""Logique du collecteur Thread sans entrée-sortie (testable seule).
-
-- lecture de l'annuaire écrit par les nœuds dans le volume partagé ;
-- liste des nœuds pour `thread/reseau/noeuds` ;
-- décodage de la charge CoAP de /sensor ;
-- construction des messages `thread/{nom}/mesure` et `thread/{nom}/erreur` ;
-- analyse d'une demande `thread/{nom}/get`.
-"""
+"""Logique du collecteur Thread sans entrée-sortie : annuaire, charge CoAP, messages MQTT."""
 
 from __future__ import annotations
 
@@ -16,13 +9,11 @@ from pathlib import Path
 
 from iotcommon.constants import NODES
 
-# Les quatre nœuds Thread du contrat (th-01 … th-04).
 THREAD_NODES = tuple(sorted(name for name, (network, _role) in NODES.items() if network == "thread"))
 ROLES = ("leader", "router", "child", "sleepy_child")
 PAYLOAD_KEYS = ("t", "h", "p", "b", "n", "e")
 
-# Une fiche d'annuaire non mise à jour depuis 15 s (3 périodes) est périmée :
-# le nœud est arrêté ou n'est plus rattaché.
+# Fiche non mise à jour depuis 15 s (3 périodes) : nœud arrêté ou détaché.
 STALE_AFTER_S = 15.0
 
 
@@ -30,12 +21,7 @@ def topic_measure(name: str) -> str:
     return f"thread/{name}/mesure"
 
 
-def topic_error(name: str) -> str:
-    return f"thread/{name}/erreur"
-
-
 def read_directory(directory: Path) -> dict[str, dict]:
-    """Fiches d'annuaire des nœuds th-0X présentes dans le volume partagé."""
     entries: dict[str, dict] = {}
     for name in THREAD_NODES:
         try:
@@ -48,7 +34,7 @@ def read_directory(directory: Path) -> dict[str, dict]:
 
 
 def is_fresh(entry: dict, now: float | None = None) -> bool:
-    """Fiche récente et nœud rattaché, avec une adresse stable connue."""
+    """Fiche récente, nœud rattaché et ML-EID connu."""
     now = time.time() if now is None else now
     return (
         now - float(entry.get("updated_at", 0)) <= STALE_AFTER_S
@@ -57,21 +43,8 @@ def is_fresh(entry: dict, now: float | None = None) -> bool:
     )
 
 
-def nodes_list(entries: dict[str, dict], now: float | None = None) -> list[dict]:
-    """Contenu de `thread/reseau/noeuds` : nœuds actuellement présents."""
-    return [
-        {"name": name, "mleid": e["mleid"], "role": e["role"], "rloc16": e["rloc16"]}
-        for name, e in sorted(entries.items())
-        if is_fresh(e, now)
-    ]
-
-
 def parse_payload(payload: bytes) -> dict:
-    """Décode la réponse de /sensor ; lève ValueError si elle est malformée.
-
-    Les valeurs ne sont pas contrôlées ici : une mesure hors plage est
-    transmise telle quelle, c'est l'ingestion qui la rejette (contrat, section 2).
-    """
+    """Décode /sensor (ValueError si malformée) ; les plages sont contrôlées par l'ingestion."""
     data = json.loads(payload.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("la charge n'est pas un objet JSON")
@@ -82,28 +55,18 @@ def parse_payload(payload: bytes) -> dict:
 
 
 def build_measure(entry: dict, values: dict, rtt_ms: float, query_token: int | None) -> dict:
-    """Message `thread/{nom}/mesure` (contrat, section 4.3)."""
     return {
         "name": entry["name"],
         "mleid": entry["mleid"],
         "role": entry.get("role"),
-        "rloc16": entry.get("rloc16"),
         **values,
         "rtt_ms": int(round(rtt_ms)),
         "query_token": query_token,
     }
 
 
-def build_error(name: str, query_token: int, error: str) -> dict:
-    """Message `thread/{nom}/erreur` (contrat, section 4.3)."""
-    return {"name": name, "query_token": query_token, "error": error}
-
-
 def parse_get(topic: str, payload: bytes) -> tuple[str, int]:
-    """Analyse une demande `thread/{nom}/get` : `{"query_token": 4711}`.
-
-    Renvoie (nom, jeton) ; lève ValueError si la demande est invalide.
-    """
+    """Demande `thread/{nom}/get` avec `{"query_token": N}` → (nom, jeton), ou ValueError."""
     parts = topic.split("/")
     if len(parts) != 3 or parts[0] != "thread" or parts[2] != "get":
         raise ValueError(f"topic inattendu : {topic}")
@@ -115,12 +78,7 @@ def parse_get(topic: str, payload: bytes) -> tuple[str, int]:
 
 
 class SeenMeasures:
-    """Derniers couples (e, n) publiés pour un nœud.
-
-    L'ingestion écarte une mesure dont (nœud, e-n) a déjà été vu : publier deux
-    fois la même mesure ne sert à rien et, pour une interrogation, la réponse
-    serait écartée comme doublon. On garde donc la trace des derniers couples.
-    """
+    """Derniers couples (e, n) publiés : l'ingestion écarterait un doublon."""
 
     def __init__(self, size: int = 64):
         self._seen: deque[tuple[str, int]] = deque(maxlen=size)

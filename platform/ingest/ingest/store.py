@@ -1,9 +1,4 @@
-"""Écritures en base de l'ingestion (contrat, section 8).
-
-Chaque fonction exécute ses requêtes dans **une seule transaction** : soit tout
-est écrit (mesure, nœud, compteurs), soit rien. La connexion est ouverte en
-mode `autocommit`, et `conn.transaction()` délimite explicitement la transaction.
-"""
+"""Écritures en base de l'ingestion : chaque fonction tient en une seule transaction."""
 
 from __future__ import annotations
 
@@ -26,8 +21,7 @@ ON CONFLICT (node, msg_id) DO NOTHING
 RETURNING id
 """
 
-# Création du nœud au premier message, mise à jour ensuite. Un identifiant natif
-# inconnu (NULL) n'efface pas celui déjà connu ; les méta sont fusionnées.
+# Un identifiant natif NULL n'efface pas celui déjà connu ; les méta sont fusionnées.
 UPSERT_NODE = """
 INSERT INTO nodes (node, network, native_id, role, period_s, meta, first_seen, last_seen,
                    temperature, humidity, pressure, battery, link)
@@ -65,13 +59,7 @@ WHERE node = %s AND network = %s
 
 
 def store_measure(conn: psycopg.Connection, measure: Measure) -> bool:
-    """Stocke une mesure valide. Renvoie False si c'est un doublon (déjà stockée).
-
-    Le dédoublonnage repose sur la contrainte d'unicité (node, msg_id) de la
-    table `measurements` : `ON CONFLICT DO NOTHING` n'insère rien et `RETURNING`
-    ne renvoie alors aucune ligne. C'est atomique, même si deux copies arrivent
-    en même temps.
-    """
+    """Stocke une mesure ; False si doublon (contrainte unique (node, msg_id), donc atomique)."""
     params = {
         "node": measure.node,
         "network": measure.network,
@@ -105,7 +93,7 @@ def store_reject(conn: psycopg.Connection, reject: Reject) -> None:
 
 
 def store_directory(conn: psycopg.Connection, directory: Directory) -> int:
-    """Reporte les identifiants natifs annoncés sur les nœuds déjà connus. Renvoie le nombre de nœuds mis à jour."""
+    """Reporte les identifiants natifs sur les nœuds déjà en base ; renvoie le nombre mis à jour."""
     updated = 0
     with conn.transaction(), conn.cursor() as cur:
         for node, (native_id, meta) in directory.entries.items():
@@ -115,7 +103,6 @@ def store_directory(conn: psycopg.Connection, directory: Directory) -> int:
 
 
 def read_counters(conn: psycopg.Connection) -> dict[str, int]:
-    """Valeurs actuelles des cinq compteurs."""
     with conn.cursor() as cur:
         cur.execute("SELECT name, value FROM counters WHERE name = ANY(%s)", (list(COUNTER_NAMES),))
         found: dict[str, Any] = dict(cur.fetchall())

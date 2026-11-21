@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import sys
 import threading
 
 from iotcommon import mqtt
@@ -18,35 +19,19 @@ def main() -> None:
     log = setup_logging("ingest")
     service = IngestService()
 
-    # Client commun (identifiant fixe tp-ingest, session persistante, QoS 1,
-    # réabonnement et dernière volonté). On reprend la main sur la réception
-    # pour acquitter chaque message seulement après son stockage.
-    client = mqtt.make_client(MQTT_USER, subscriptions=SUBSCRIPTIONS, on_ready=service.on_connected)
-    client.manual_ack_set(True)
-    client.on_message = service.on_mqtt_message
+    client = mqtt.make_client(
+        MQTT_USER, subscriptions=SUBSCRIPTIONS, on_message=service.on_mqtt_message, on_ready=service.on_connected
+    )
     service.client = client
 
-    def request_stop(signum: int, _frame: object) -> None:
-        log.info("signal %s reçu, arrêt en cours", signal.Signals(signum).name)
-        service.stopping.set()
-
-    signal.signal(signal.SIGTERM, request_stop)
-    signal.signal(signal.SIGINT, request_stop)
+    # PID 1 du conteneur : sans ce gestionnaire, SIGTERM est ignoré (Docker tue au bout de 10 s).
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
 
     worker = threading.Thread(target=service.run, name="traitement", daemon=True)
     worker.start()
     mqtt.start(client)
     log.info("ingestion démarrée, abonnements : %s", ", ".join(SUBSCRIPTIONS))
-
-    while not service.stopping.wait(1):
-        pass
-
-    # Arrêt propre en moins de 10 s : le fil de traitement termine le message en
-    # cours (5 s au plus), puis on publie « offline » et on ferme la connexion.
-    # Les messages non acquittés restent dans la session du broker.
-    worker.join(timeout=5)
-    mqtt.stop(client, MQTT_USER)
-    log.info("ingestion arrêtée")
+    worker.join()
 
 
 if __name__ == "__main__":

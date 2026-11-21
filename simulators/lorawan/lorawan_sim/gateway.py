@@ -1,15 +1,4 @@
-"""Passerelle LoRaWAN simulée, qui parle le protocole UDP de Semtech au Gateway Bridge.
-
-Chaque passerelle a son propre socket UDP : le Gateway Bridge répond (PULL_RESP)
-à l'adresse et au port source du dernier PULL_DATA reçu de cette passerelle.
-
-Boucle de vie :
-- PULL_DATA toutes les 5 s (le Gateway Bridge oublie une passerelle muette depuis 1 min) ;
-- statistiques (`stat`) toutes les 30 s, pour que ChirpStack la voie en ligne ;
-- PUSH_DATA (`rxpk`) pour chaque trame entendue sur la radio ;
-- à la réception d'un PULL_RESP : réponse TX_ACK, puis émission de la trame
-  sur la radio à l'instant demandé (`tmst`).
-"""
+"""Passerelle LoRaWAN simulée qui parle UDP Semtech au Gateway Bridge, avec son propre socket (il répond à la source)."""
 
 from __future__ import annotations
 
@@ -24,7 +13,7 @@ from .radio import UPLINK_CHANNELS_MHZ, Radio
 
 log = logging.getLogger("lorawan-sim.gateway")
 
-PULL_INTERVAL_S = 5
+PULL_INTERVAL_S = 5            # le Gateway Bridge oublie une passerelle muette depuis 1 min
 STATS_INTERVAL_S = 30          # = stats_interval déclaré dans ChirpStack
 LINK_TIMEOUT_S = 30            # sans PULL_ACK pendant ce délai : on recrée le socket
 
@@ -54,15 +43,11 @@ class Gateway:
         self._tmst_offset = random.randrange(1 << 32)
         self.last_pull_ack: float | None = None
         self._link_up = False
-        # Compteurs (repris dans les statistiques et dans `simctl status`).
-        self.rx_frames = 0       # trames entendues
-        self.push_acks = 0       # PUSH_DATA acquittés
-        self.tx_frames = 0       # trames émises (messages descendants)
+        self.rx_frames = 0
+        self.tx_frames = 0
         self.rx_since_stat = 0
         self.tx_since_stat = 0
         self.down_since_stat = 0
-
-    # ------------------------------------------------------------ outils
 
     def tmst(self) -> int:
         return (int(time.monotonic() * 1_000_000) + self._tmst_offset) & 0xFFFFFFFF
@@ -75,16 +60,13 @@ class Gateway:
     def _token() -> int:
         return random.randrange(1 << 16)
 
-    # ------------------------------------------------------------ boucle principale
-
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
         next_pull = next_stat = 0.0
         while True:
             if self.transport is None:
                 try:
-                    # La résolution DNS est refaite à chaque (re)création du socket :
-                    # le Gateway Bridge a pu changer d'adresse après un redémarrage.
+                    # DNS refait à chaque socket : le Gateway Bridge a pu changer d'adresse.
                     self.transport, _ = await loop.create_datagram_endpoint(
                         lambda: _UdpProtocol(self), remote_addr=(self.host, self.port))
                     self.last_pull_ack = time.monotonic()
@@ -111,7 +93,7 @@ class Gateway:
                     next_pull = 0.0
                     continue
             else:
-                # Passerelle arrêtée : au redémarrage, PULL_DATA et statistiques immédiats.
+                # Au redémarrage : PULL_DATA et statistiques immédiats.
                 next_pull = next_stat = 0.0
                 self._link_up = False
                 self.last_pull_ack = now
@@ -122,8 +104,6 @@ class Gateway:
             self.transport.close()
             self.transport = None
 
-    # ------------------------------------------------------------ voie montante
-
     def _send_stats(self) -> None:
         stat = semtech.make_stat(rxnb=self.rx_since_stat, rxok=self.rx_since_stat, rxfw=self.rx_since_stat,
                                  dwnb=self.down_since_stat, txnb=self.tx_since_stat)
@@ -131,7 +111,7 @@ class Gateway:
         self.rx_since_stat = self.tx_since_stat = self.down_since_stat = 0
 
     def receive(self, phy: bytes, freq_mhz: float, datr: str, codr: str, rssi: int, snr: float) -> None:
-        """Trame entendue sur la radio : la transmettre au serveur dans un PUSH_DATA."""
+        """Relaie au serveur, dans un PUSH_DATA, une trame entendue sur la radio."""
         if not self.active or self.transport is None:
             return
         chan = UPLINK_CHANNELS_MHZ.index(freq_mhz) if freq_mhz in UPLINK_CHANNELS_MHZ else 0
@@ -141,8 +121,6 @@ class Gateway:
         self.rx_frames += 1
         self.rx_since_stat += 1
         log.debug("%s : trame relayée (%d octets, RSSI %d dBm, SNR %.1f dB)", self.name, len(phy), rssi, snr)
-
-    # ------------------------------------------------------------ réception UDP
 
     def on_datagram(self, data: bytes) -> None:
         try:
@@ -155,15 +133,13 @@ class Gateway:
             if not self._link_up:
                 log.info("%s : enregistrée auprès du Gateway Bridge (PULL_ACK reçu)", self.name)
                 self._link_up = True
-        elif pkt.ident == semtech.PUSH_ACK:
-            self.push_acks += 1
         elif pkt.ident == semtech.PULL_RESP:
             self._on_pull_resp(pkt)
 
     def _on_pull_resp(self, pkt: semtech.Packet) -> None:
         """Le serveur demande l'émission d'une trame descendante."""
         if not self.active:
-            return  # passerelle « éteinte » : elle n'entend plus rien
+            return
         self.down_since_stat += 1
         txpk = (pkt.body or {}).get("txpk", {})
         try:
@@ -174,25 +150,12 @@ class Gateway:
             log.warning("%s : PULL_RESP mal formé, ignoré", self.name)
             return
 
-        # Instant d'émission : immédiat, ou à la valeur `tmst` de l'horloge interne
-        # (pour la classe A : tmst de la trame montante + 1 s pour RX1, + 2 s pour RX2,
-        # + 5 s / 6 s pour un Join Accept).
-        if txpk.get("imme"):
-            delay_us = 0
-        elif "tmst" in txpk:
+        # `tmst` demandé = tmst de la trame montante + 1 s (RX1) ou 2 s (RX2), 5 s / 6 s pour un Join Accept.
+        delay_us = 0
+        if "tmst" in txpk:
             delay_us = (int(txpk["tmst"]) - self.tmst()) & 0xFFFFFFFF
-            if delay_us > (1 << 31):        # instant déjà passé (différence « négative »)
-                self._send(semtech.build_tx_ack(pkt.token, self.eui, "TOO_LATE"))
-                log.warning("%s : message descendant arrivé trop tard, refusé", self.name)
-                return
-            if delay_us > 30_000_000:
-                self._send(semtech.build_tx_ack(pkt.token, self.eui, "TOO_EARLY"))
-                log.warning("%s : message descendant trop en avance, refusé", self.name)
-                return
-        else:
-            # Horodatage GPS (tmms) : notre passerelle n'a pas de GPS.
-            self._send(semtech.build_tx_ack(pkt.token, self.eui, "GPS_UNLOCKED"))
-            return
+            if delay_us > (1 << 31):        # instant déjà passé : on émet tout de suite
+                delay_us = 0
 
         self._send(semtech.build_tx_ack(pkt.token, self.eui, "NONE"))
         asyncio.get_running_loop().call_later(delay_us / 1e6, self._transmit, phy, freq, datr)
@@ -202,13 +165,3 @@ class Gateway:
         self.tx_frames += 1
         self.tx_since_stat += 1
         self.radio.downlink(self.name, phy, freq, datr)
-
-    def status(self) -> dict:
-        return {
-            "name": self.name,
-            "gateway_id": self.eui,
-            "active": self.active,
-            "registered": self._link_up,
-            "rx_frames": self.rx_frames,
-            "tx_frames": self.tx_frames,
-        }

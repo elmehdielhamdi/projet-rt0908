@@ -15,7 +15,3 @@ simctl = "zigbee_sim.simctl:main"
 
 [tool.setuptools.packages.find]
 include = ["zigbee_sim*"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-p no:cacheprovider"

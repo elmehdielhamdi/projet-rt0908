@@ -1,5 +1,4 @@
-# Droits par topic du broker (contrat, section 10).
-# Un utilisateur par service ; tout ce qui n'est pas listé est interdit.
+# Droits par topic du broker : un utilisateur par service, tout ce qui n'est pas listé est interdit.
 
 # Serveur réseau LoRaWAN : échanges avec les passerelles et avec l'application.
 user chirpstack
@@ -25,8 +24,6 @@ topic read zigbee2mqtt/+/get
 # Collecteur Thread : publie les mesures lues en CoAP, reçoit les demandes.
 user thread-collector
 topic write thread/+/mesure
-topic write thread/+/erreur
-topic write thread/reseau/noeuds
 topic read thread/+/get
 
 # Ingestion : lit les trois formats d'origine, publie les messages normalisés.
@@ -36,9 +33,7 @@ topic read application/+/device/+/event/log
 topic read zigbee2mqtt/+
 topic read zigbee2mqtt/bridge/devices
 topic read thread/+/mesure
-topic read thread/reseau/noeuds
 topic write iot/+/+/mesure
-topic write iot/rejets
 topic write iot/compteurs
 
 # API : lit les messages normalisés et le suivi des interrogations, publie les commandes.
@@ -46,8 +41,6 @@ user api
 topic read iot/#
 topic read application/+/device/+/event/txack
 topic read zigbee2mqtt/bridge/logging
-topic read zigbee2mqtt/+/availability
-topic read thread/+/erreur
 topic read services/#
 topic write application/+/device/+/command/down
 topic write zigbee2mqtt/+/get

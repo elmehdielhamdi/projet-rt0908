@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "iotcommon"
 version = "0.1.0"
-description = "Éléments partagés par les services du TP IoT : constantes du contrat, validation, secrets, MQTT, base de données"
+description = "Éléments partagés par les services du TP IoT : constantes, validation, secrets, MQTT, base de données"
 requires-python = ">=3.11"
 dependencies = ["paho-mqtt>=2.1,<3"]
 

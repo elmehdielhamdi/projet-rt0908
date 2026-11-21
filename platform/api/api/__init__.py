@@ -1,1 +1,1 @@
-"""Service API : API HTTP, flux SSE, interrogation unifiée des nœuds et tableau de bord."""
+"""Service API : API HTTP, interrogation unifiée des nœuds et tableau de bord."""

@@ -1,21 +1,15 @@
 #!/bin/sh
-# Génération des secrets au premier démarrage (contrat, section 10).
-#
-# Ce script s'exécute une fois à chaque `docker compose up`, avant tous les
-# autres services. Il est idempotent : un secret déjà présent dans le volume
-# n'est jamais régénéré, sinon la base et le broker, déjà initialisés avec
-# l'ancien secret, refuseraient les connexions.
+# Génère les secrets sans jamais régénérer un secret existant (la base et le broker le refuseraient).
 set -eu
 
 S=/secrets
 umask 022
 
-# Chaîne aléatoire de N caractères alphanumériques (sûre dans une commande SQL ou shell).
+# Alphanumérique seulement : sûr dans une commande SQL ou shell.
 rand() { head -c 96 /dev/urandom | base64 | tr -d '/+=\n' | cut -c1-"$1"; }
-# N octets aléatoires en hexadécimal.
 hex() { head -c "$1" /dev/urandom | od -An -v -tx1 | tr -d ' \n'; }
 
-# Crée le secret $1 (chemin relatif) de longueur $2 s'il n'existe pas encore.
+# Crée le secret $1 de longueur $2 s'il n'existe pas encore.
 gen() {
     f="$S/$1"
     if [ ! -s "$f" ]; then
@@ -25,7 +19,6 @@ gen() {
     fi
 }
 
-# Un identifiant MQTT par service (table des droits : config/mosquitto/acl).
 MQTT_USERS="chirpstack gateway-bridge zigbee-sim thread-collector ingest api health"
 for u in $MQTT_USERS; do gen "mqtt/$u" 32; done
 
@@ -35,7 +28,7 @@ gen postgres/platform 32
 gen chirpstack/api_secret 48
 gen chirpstack/admin_password 24
 
-# Passerelles et nœuds LoRaWAN : identifiants fixes, une clé AppKey aléatoire par nœud.
+# Identifiants LoRaWAN fixes, une AppKey aléatoire par nœud.
 f="$S/lorawan/devices.json"
 if [ ! -s "$f" ]; then
     mkdir -p "$S/lorawan"
@@ -56,8 +49,7 @@ EOF
     echo "secret créé : lorawan/devices.json"
 fi
 
-# Fichier de mots de passe hachés du broker. Reconstruit seulement s'il manque
-# ou si un utilisateur n'y figure pas encore.
+# Mots de passe hachés du broker : reconstruits s'il manque le fichier ou un utilisateur.
 mkdir -p "$S/mosquitto"
 p="$S/mosquitto/passwd"
 rebuild=0
@@ -72,8 +64,7 @@ if [ "$rebuild" = 1 ]; then
     echo "fichier de mots de passe du broker construit"
 fi
 
-# Table des droits : copiée depuis le dépôt à chaque démarrage, pour que le
-# broker la lise avec le bon propriétaire.
+# ACL copiée à chaque démarrage pour lui donner le bon propriétaire.
 cp /config-mosquitto/acl "$S/mosquitto/acl"
 
 # Le broker tourne sous l'uid 1883 et exige d'être propriétaire de ses fichiers.

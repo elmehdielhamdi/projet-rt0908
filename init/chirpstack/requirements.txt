@@ -1,4 +1,3 @@
-# Client gRPC de l'API ChirpStack, même version que le serveur (chirpstack/chirpstack:4.20.0).
-# Le code généré de chirpstack-api 4.20.0 exige grpcio >= 1.84.0.
+# Même version que le serveur ChirpStack 4.20.0 ; son code généré exige grpcio >= 1.84.0.
 chirpstack-api==4.20.0
 grpcio==1.84.0

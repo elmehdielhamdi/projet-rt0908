@@ -1,9 +1,0 @@
-# Fichiers envoyés au moteur Docker (contexte = racine du dépôt) :
-# seulement la bibliothèque partagée et ce simulateur.
-**
-!common/
-!simulators/zigbee/
-**/__pycache__
-**/*.egg-info
-**/build
-**/.pytest_cache

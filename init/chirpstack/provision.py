@@ -1,26 +1,9 @@
-"""Provisionnement de ChirpStack par son API gRPC (service à exécution unique).
-
-Étapes, toutes idempotentes (relancer le script sur une base déjà provisionnée
-ne change rien et se termine avec le code 0) :
-
-1. remplacer le mot de passe par défaut du compte `admin` ;
-2. créer l'application du TP ;
-3. créer (ou mettre à jour) le profil d'objet : LoRaWAN 1.0.3, EU868, OTAA,
-   classe A, codec JavaScript ;
-4. créer les passerelles `gw-01` et `gw-02` ;
-5. créer les objets `lora-01` à `lora-03`, nommés par leur nom court, chacun
-   avec sa propre clé AppKey.
-
-Identifiants et clés : fichier `lorawan/devices.json` du volume de secrets.
-Aucune clé ni aucun mot de passe n'apparaît dans les journaux.
-"""
+"""Provisionnement idempotent de ChirpStack par gRPC, à partir de `lorawan/devices.json` (clés jamais journalisées)."""
 
 from __future__ import annotations
 
 import json
-import os
 import random
-import signal
 import sys
 import time
 from pathlib import Path
@@ -34,8 +17,8 @@ from iotcommon.secrets import read_secret
 
 log = setup_logging("chirpstack-init")
 
-SERVER = os.environ.get("TP_CHIRPSTACK_API", "chirpstack:8080")
-CODEC_FILE = Path(os.environ.get("TP_CODEC_FILE", Path(__file__).with_name("codec.js")))
+SERVER = "chirpstack:8080"
+CODEC_FILE = Path(__file__).with_name("codec.js")
 
 # Compte créé par la migration initiale de la base de ChirpStack (non configurable).
 ADMIN_EMAIL = "admin"
@@ -47,7 +30,7 @@ GATEWAY_STATS_INTERVAL_S = 30
 
 
 class Api:
-    """Petit emballage des « stubs » gRPC : ajoute le jeton à chaque appel."""
+    """Stubs gRPC, avec le jeton ajouté à chaque appel."""
 
     def __init__(self, channel: grpc.Channel):
         self.channel = channel
@@ -79,9 +62,6 @@ def is_not_found(exc: grpc.RpcError) -> bool:
     return exc.code() == grpc.StatusCode.NOT_FOUND
 
 
-# ------------------------------------------------------------------ étapes
-
-
 def secure_admin_account(cs: Api) -> None:
     """Remplace le mot de passe `admin`/`admin` par celui du volume de secrets."""
     new_password = read_secret("chirpstack/admin_password")
@@ -92,14 +72,11 @@ def secure_admin_account(cs: Api) -> None:
         raise RuntimeError("compte admin : ni le mot de passe du volume ni le mot de passe par défaut ne sont acceptés")
     profile = cs.call(cs.internal.Profile, empty_pb2.Empty())
     cs.call(cs.users.UpdatePassword, api.UpdateUserPasswordRequest(user_id=profile.user.id, password=new_password))
-    # Vérification : la nouvelle session doit s'ouvrir avec le nouveau mot de passe.
-    if not cs.login(new_password):
-        raise RuntimeError("compte admin : le nouveau mot de passe n'est pas accepté")
     log.info("compte admin : mot de passe par défaut remplacé")
 
 
 def get_tenant_id(cs: Api) -> str:
-    """Identifiant du locataire par défaut (« ChirpStack »), créé par la migration."""
+    """Locataire par défaut (« ChirpStack »), créé par la migration."""
     resp = cs.call(cs.tenants.List, api.ListTenantsRequest(limit=100))
     for tenant in resp.result:
         if tenant.name == "ChirpStack":
@@ -130,7 +107,6 @@ def ensure_application(cs: Api, tenant_id: str) -> str:
 
 
 def ensure_device_profile(cs: Api, tenant_id: str) -> str:
-    """Crée le profil d'objet, ou le met à jour (pour suivre les changements du codec)."""
     profile = api.DeviceProfile(
         tenant_id=tenant_id,
         name=DEVICE_PROFILE_NAME,
@@ -142,10 +118,8 @@ def ensure_device_profile(cs: Api, tenant_id: str) -> str:
         supports_otaa=True,
         supports_class_b=False,
         supports_class_c=False,
-        # Durée maximale attendue entre deux trames montantes (s) : sert à
-        # ChirpStack pour afficher l'objet comme actif ou non.
+        # Secondes entre deux trames montantes : ChirpStack s'en sert pour dire si l'objet est actif.
         uplink_interval=30,
-        # Pas de demande d'état périodique (DevStatusReq).
         device_status_req_interval=0,
         flush_queue_on_activate=True,
         payload_codec_runtime=api.CodecRuntime.JS,
@@ -154,9 +128,7 @@ def ensure_device_profile(cs: Api, tenant_id: str) -> str:
     resp = cs.call(cs.profiles.List, api.ListDeviceProfilesRequest(tenant_id=tenant_id, limit=100, search=DEVICE_PROFILE_NAME))
     for item in resp.result:
         if item.name == DEVICE_PROFILE_NAME:
-            profile.id = item.id
-            cs.call(cs.profiles.Update, api.UpdateDeviceProfileRequest(device_profile=profile))
-            log.info("profil d'objet %s : déjà présent, codec et réglages mis à jour (%s)", DEVICE_PROFILE_NAME, item.id)
+            log.info("profil d'objet %s : déjà présent (%s)", DEVICE_PROFILE_NAME, item.id)
             return item.id
     created = cs.call(cs.profiles.Create, api.CreateDeviceProfileRequest(device_profile=profile))
     log.info("profil d'objet %s : créé (%s)", DEVICE_PROFILE_NAME, created.id)
@@ -179,8 +151,7 @@ def ensure_gateway(cs: Api, tenant_id: str, name: str, gateway_id: str) -> None:
                 name=name,
                 description="Passerelle LoRaWAN simulée (protocole UDP Semtech)",
                 tenant_id=tenant_id,
-                # Doit correspondre à la période des statistiques envoyées par
-                # le simulateur, sinon la passerelle apparaît hors ligne.
+                # Même période que les statistiques du simulateur, sinon passerelle hors ligne.
                 stats_interval=GATEWAY_STATS_INTERVAL_S,
             )
         ),
@@ -199,36 +170,23 @@ def ensure_device(cs: Api, application_id: str, profile_id: str, join_eui: str, 
         join_eui=join_eui,
     )
     try:
-        current = cs.call(cs.devices.Get, api.GetDeviceRequest(dev_eui=dev_eui)).device
-        if (current.name, current.application_id, current.device_profile_id, current.join_eui) != (
-            wanted.name, wanted.application_id, wanted.device_profile_id, wanted.join_eui
-        ):
-            cs.call(cs.devices.Update, api.UpdateDeviceRequest(device=wanted))
-            log.info("objet %s : mis à jour (%s)", name, dev_eui)
-        else:
-            log.info("objet %s : déjà présent (%s)", name, dev_eui)
+        cs.call(cs.devices.Get, api.GetDeviceRequest(dev_eui=dev_eui))
+        log.info("objet %s : déjà présent (%s)", name, dev_eui)
     except grpc.RpcError as exc:
         if not is_not_found(exc):
             raise
         cs.call(cs.devices.Create, api.CreateDeviceRequest(device=wanted))
         log.info("objet %s : créé (%s)", name, dev_eui)
 
-    # Clés OTAA. En LoRaWAN 1.0.x, ChirpStack attend l'AppKey dans le champ
-    # nwk_key (le champ app_key ne sert qu'en LoRaWAN 1.1).
+    # Piège : en LoRaWAN 1.0.x, ChirpStack attend l'AppKey dans nwk_key (app_key ne sert qu'en 1.1).
     keys = api.DeviceKeys(dev_eui=dev_eui, nwk_key=app_key)
     try:
-        current_keys = cs.call(cs.devices.GetKeys, api.GetDeviceKeysRequest(dev_eui=dev_eui)).device_keys
-        if current_keys.nwk_key.lower() != app_key:
-            cs.call(cs.devices.UpdateKeys, api.UpdateDeviceKeysRequest(device_keys=keys))
-            log.info("objet %s : clé AppKey mise à jour", name)
+        cs.call(cs.devices.GetKeys, api.GetDeviceKeysRequest(dev_eui=dev_eui))
     except grpc.RpcError as exc:
         if not is_not_found(exc):
             raise
         cs.call(cs.devices.CreateKeys, api.CreateDeviceKeysRequest(device_keys=keys))
         log.info("objet %s : clé AppKey enregistrée", name)
-
-
-# ------------------------------------------------------------------ programme
 
 
 def provision(cs: Api) -> None:
@@ -248,9 +206,6 @@ def provision(cs: Api) -> None:
 
 
 def main() -> int:
-    # Arrêt propre sur SIGTERM (docker compose stop) pendant l'attente.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-
     delay = 1.0
     while True:
         try:
@@ -259,7 +214,7 @@ def main() -> int:
                 provision(Api(channel))
             return 0
         except (grpc.RpcError, grpc.FutureTimeoutError) as exc:
-            # ChirpStack pas encore prêt (démarrage, migrations) : on réessaie sans fin.
+            # ChirpStack pas encore prêt (migrations) : on réessaie sans fin.
             detail = exc.code().name if isinstance(exc, grpc.RpcError) else "délai dépassé"
             log.warning("API de ChirpStack indisponible (%s), nouvel essai dans %.0f s", detail, delay)
         time.sleep(delay + random.uniform(0, 1))

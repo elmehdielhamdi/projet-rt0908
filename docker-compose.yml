@@ -1,12 +1,10 @@
 # TP IoT multi-réseaux — tout démarre avec : docker compose up
 name: tp-iot
 
-# Le sous-réseau de la radio simulée de Thread apparaît à deux endroits (réseau et
-# variable des nœuds) : l'ancre &thread-radio-subnet les garde identiques.
+# Sous-réseau radio Thread fixe : les nœuds le reçoivent aussi en variable, l'ancre garde les deux identiques.
 x-thread-radio-subnet: &thread-radio-subnet 10.200.116.0/24
 
-# Réglages communs aux nœuds Thread (une seule image pour les nœuds, la
-# passerelle et le collecteur). Aucune capacité, pas de gain de privilèges.
+# Réglages communs aux nœuds Thread (même image pour nœuds, passerelle et collecteur).
 x-thread-node: &thread-node
   build:
     context: .
@@ -16,8 +14,6 @@ x-thread-node: &thread-node
   networks: [thread-radio]
   volumes:
     - thread-state:/var/lib/tp-thread
-  cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
   healthcheck:
     test: ["CMD", "simctl", "health"]
     interval: 5s
@@ -26,17 +22,12 @@ x-thread-node: &thread-node
     start_period: 60s
 
 volumes:
-  secrets:         # secrets générés au premier démarrage, jamais dans le dépôt
-  mosquitto-data:  # messages retenus et sessions persistantes du broker
-  postgres-data:   # bases de ChirpStack et de la plateforme
-  thread-state:    # réglages OpenThread des nœuds, paramètres du réseau, annuaire
+  secrets:
+  mosquitto-data:
+  postgres-data:
+  thread-state:
 
 networks:
-  # Réseau interne réservé au cache de ChirpStack : Redis n'a pas de mot de
-  # passe, seul ChirpStack peut donc le joindre.
-  lorawan-cache:
-    internal: true
-  # Radio simulée d'OpenThread : multidiffusion UDP 224.0.0.116, port 9000 + id.
   thread-radio:
     ipam:
       config:
@@ -44,9 +35,9 @@ networks:
 
 services:
 
-  # ---------------------------------------------------------------- socle
+  # Socle
 
-  # Exécution unique : génère les secrets manquants puis s'arrête (code 0).
+  # Exécution unique : génère les secrets manquants puis s'arrête.
   secrets-init:
     image: eclipse-mosquitto:2.0.22
     restart: "no"
@@ -94,7 +85,7 @@ services:
       retries: 10
       start_period: 10s
 
-  # ---------------------------------------------------------------- Zigbee
+  # Zigbee
 
   # Simulateur Zigbee : trois nœuds et un coordinateur au format Zigbee2MQTT.
   zigbee-sim:
@@ -106,18 +97,17 @@ services:
       mosquitto:
         condition: service_healthy
     environment:
-      ZB_AWAKE_WINDOW_S: "3"   # fenêtre d'éveil des nœuds endormis par périodes, en secondes
+      ZB_AWAKE_WINDOW_S: "3"
     volumes:
       - secrets:/run/tp-secrets:ro
     healthcheck:
-      # Sain si le processus répond sur sa socket de commande et est connecté au broker.
       test: ["CMD", "simctl", "health"]
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 10s
 
-  # ---------------------------------------------------------------- plateforme
+  # Plateforme
 
   # Ingestion : normalise, valide, dédoublonne, stocke et compte les mesures.
   ingest:
@@ -134,25 +124,18 @@ services:
     volumes:
       - secrets:/run/tp-secrets:ro
     healthcheck:
-      # Sain si le fil de traitement a vérifié la base il y a moins de 30 s
-      # et si le client MQTT est connecté.
       test: ["CMD", "python", "-m", "ingest.healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 20s
-    stop_grace_period: 10s
 
-  # ---------------------------------------------------------------- LoRaWAN
+  # LoRaWAN
 
-  # Cache de ChirpStack (verrous de dédoublonnage, journaux de trames, statistiques).
-  # Sans persistance : les sessions des objets et la file des messages
-  # descendants sont dans PostgreSQL.
+  # Cache de ChirpStack, sans persistance : sessions et messages descendants sont dans PostgreSQL.
   redis:
     image: redis:7.4.12-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    networks: [lorawan-cache]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
@@ -160,7 +143,7 @@ services:
       retries: 5
       start_period: 5s
 
-  # Serveur réseau LoRaWAN. entrypoint.sh exporte les secrets puis lance ChirpStack.
+  # Serveur réseau LoRaWAN ; entrypoint.sh exporte les secrets puis lance ChirpStack.
   chirpstack:
     image: chirpstack/chirpstack:4.20.0
     restart: unless-stopped
@@ -176,9 +159,7 @@ services:
     volumes:
       - ./config/chirpstack:/etc/chirpstack:ro
       - secrets:/run/tp-secrets:ro
-    networks: [default, lorawan-cache]
     healthcheck:
-      # /health vérifie la connexion à PostgreSQL et à Redis.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8070/health"]
       interval: 10s
       timeout: 5s
@@ -203,8 +184,7 @@ services:
       retries: 5
       start_period: 5s
 
-  # Exécution unique et idempotente : mot de passe admin, application, profil,
-  # passerelles et objets, par l'API gRPC de ChirpStack.
+  # Exécution unique et idempotente : crée application, profil, passerelles et objets par gRPC.
   chirpstack-init:
     build:
       context: .
@@ -216,9 +196,8 @@ services:
     volumes:
       - secrets:/run/tp-secrets:ro
 
-  # Relais vers l'interface de ChirpStack. Le port n'est publié qu'ici, et ce
-  # service ne démarre qu'après chirpstack-init : le compte admin/admin que
-  # ChirpStack crée à sa première migration n'est jamais joignable depuis l'hôte.
+  # Relais vers l'interface web de ChirpStack, seul port publié.
+  # Démarre après chirpstack-init : le compte admin/admin initial n'est jamais joignable depuis l'hôte.
   chirpstack-ui:
     image: alpine/socat:1.8.0.3
     restart: unless-stopped
@@ -227,7 +206,7 @@ services:
       chirpstack-init:
         condition: service_completed_successfully
     ports:
-      - "${ADRESSE_ECOUTE:-127.0.0.1}:${PORT_CHIRPSTACK:-8090}:8080"
+      - "8090:8080"
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
       interval: 30s
@@ -235,7 +214,7 @@ services:
       retries: 3
       start_period: 5s
 
-  # Deux passerelles et trois nœuds classe A simulés. Scénarios : simctl (contrat, section 9).
+  # Simulateur LoRaWAN : deux passerelles et trois nœuds classe A.
   lorawan-sim:
     build:
       context: .
@@ -248,16 +227,14 @@ services:
         condition: service_healthy
     volumes:
       - secrets:/run/tp-secrets:ro
-    stop_grace_period: 10s
     healthcheck:
-      # Sain si le simulateur répond et si ses passerelles joignent le pont.
       test: ["CMD", "simctl", "health"]
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 10s
 
-  # ---------------------------------------------------------------- Thread
+  # Thread
 
   # Leader : forme le réseau au premier démarrage (clé réseau aléatoire).
   thread-leader:
@@ -301,22 +278,12 @@ services:
     depends_on:
       thread-leader: {condition: service_healthy}
 
-  # Nœud hôte (ot-daemon + coprocesseur radio simulé, interface wpan0) ET
-  # collecteur (GET CoAP sur IPv6 vers les ML-EID, publication MQTT), dans un
-  # seul conteneur : gateway.py lance et surveille les deux processus. Le
-  # collecteur tourne sous l'uid 1001, sans capacité ni accès à la clé réseau.
-  # Pas de service thread-collector séparé ni de network_mode: service:…
-  # (Docker ne relance pas un tel conteneur si le porteur est arrêté).
-  # Capacités, toutes vérifiées nécessaires par essai :
-  #   NET_ADMIN : créer et configurer wpan0 (tun, routes) ;
-  #   NET_RAW : socket ICMPv6 brut d'ot-daemon (suivi MLD) ;
-  #   SETUID, SETGID : lancer le collecteur sous l'uid 1001.
-  # user "0:1000" : root avec le groupe des nœuds, pour lire les paramètres du
-  # réseau (mode 640) sans la capacité DAC_OVERRIDE.
+  # Nœud hôte (ot-daemon, interface wpan0) et collecteur CoAP vers MQTT, lancés tous deux par gateway.py.
+  # root, NET_ADMIN et /dev/net/tun : nécessaires pour créer wpan0 et ses routes.
   thread-gateway:
     <<: *thread-node
     command: ["python", "/app/gateway.py"]
-    user: "0:1000"
+    user: root
     environment:
       THREAD_NODE_NAME: thread-gateway
       THREAD_NODE_ID: "10"
@@ -325,27 +292,19 @@ services:
     networks: [thread-radio, default]   # default : le collecteur y joint le broker
     volumes:
       - thread-state:/var/lib/tp-thread
-      - secrets:/run/tp-secrets:ro       # mot de passe MQTT du collecteur
-    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID]
+      - secrets:/run/tp-secrets:ro
+    cap_add: [NET_ADMIN]
     devices: ["/dev/net/tun:/dev/net/tun"]
     sysctls:
       net.ipv6.conf.all.disable_ipv6: 0
       net.ipv6.conf.default.disable_ipv6: 0
-    # Santé unique : wpan0 présente, passerelle rattachée, collecteur connecté
-    # au broker et ayant lu au moins un nœud dans les 30 dernières secondes.
-    healthcheck:
-      test: ["CMD", "simctl", "health"]
-      interval: 5s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
     depends_on:
       thread-leader: {condition: service_healthy}
       mosquitto: {condition: service_healthy}
 
-  # ---------------------------------------------------------------- interface
+  # Interface
 
-  # API HTTP, flux SSE, interrogation unifiée ; sert le tableau de bord sur /.
+  # API HTTP, interrogation unifiée ; sert le tableau de bord sur /.
   api:
     build:
       context: .
@@ -358,20 +317,12 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      # Publié sur la machine locale seulement ; ADRESSE_ECOUTE=0.0.0.0 pour l'ouvrir au réseau.
-      - "${ADRESSE_ECOUTE:-127.0.0.1}:${PORT_TABLEAU:-8000}:8000"
-    environment:
-      # Noms acceptés dans l'en-tête Host (protection contre le rebinding DNS).
-      # Ajouter le nom ou l'adresse de la machine si le tableau de bord est
-      # ouvert depuis un autre poste.
-      TP_API_ALLOWED_HOSTS: ${TP_API_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1],api}
+      - "8000:8000"
     volumes:
       - secrets:/run/tp-secrets:ro
     healthcheck:
-      # Sain si /api/health répond 200 (voir platform/api/api/healthcheck.py).
       test: ["CMD", "python", "-m", "api.healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 15s
-    stop_grace_period: 10s

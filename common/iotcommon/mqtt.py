@@ -1,14 +1,8 @@
-"""Client MQTT commun (contrat, section 11).
-
-Il applique les règles partagées : identifiant client fixe, session persistante,
-QoS 1, réabonnement à chaque connexion, dernière volonté `offline` retenue,
-reconnexion sans fin avec délai croissant.
-"""
+"""Client MQTT commun : identifiant fixe, session persistante, QoS 1, dernière volonté retenue."""
 
 from __future__ import annotations
 
 import logging
-import os
 from typing import Callable, Iterable
 
 import paho.mqtt.client as mqtt
@@ -28,15 +22,7 @@ def make_client(
     on_message: MessageHandler | None = None,
     on_ready: Callable[[mqtt.Client], None] | None = None,
 ) -> mqtt.Client:
-    """Prépare un client MQTT pour l'utilisateur `user` (voir la table des droits).
-
-    - `subscriptions` : topics auxquels s'abonner (QoS 1) à chaque connexion ;
-    - `on_message(topic, payload)` : appelé pour chaque message reçu ;
-    - `on_ready(client)` : appelé après chaque connexion réussie, pour republier
-      un état retenu par exemple.
-
-    Appeler ensuite `start(client)`.
-    """
+    """Prépare le client de `user` ; abonnements et `on_ready` refaits à chaque connexion."""
     topics = list(subscriptions)
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
@@ -80,9 +66,7 @@ def make_client(
 
 def start(client: mqtt.Client) -> None:
     """Lance la connexion en arrière-plan. Réessaie sans fin si le broker est injoignable."""
-    host = os.environ.get("TP_MQTT_HOST", MQTT_HOST)
-    port = int(os.environ.get("TP_MQTT_PORT", MQTT_PORT))
-    client.connect_async(host, port, keepalive=30)
+    client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=30)
     client.loop_start()
 
 
