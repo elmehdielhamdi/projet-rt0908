@@ -107,7 +107,6 @@ def main() -> int:
             if flag.exists():
                 flag.unlink(missing_ok=True)
                 sensor.bad_next = True
-                read_served.clear()
                 new_sample()
                 bad_served_log = True
 
@@ -117,7 +116,6 @@ def main() -> int:
                 bad_served_log = False
             now = time.monotonic()
             if policy.should_refresh(reads, now):
-                read_served.clear()
                 new_sample()
 
             if now - last_status >= STATUS_PERIOD_S:
@@ -131,6 +129,7 @@ def main() -> int:
                 previous = status
 
             read_served.wait(timeout=0.5)
+            read_served.clear()  # le compteur est relu au tour suivant : aucune lecture n'est perdue
     except (OtError, OtTimeout) as exc:
         log.error("échec du pilotage d'OpenThread : %s", exc)
         return 1
