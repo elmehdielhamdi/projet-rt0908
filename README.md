@@ -39,7 +39,7 @@ docker compose down -v
 ## Prérequis et limites connues
 
 - Docker Engine récent avec Compose v2, lancé en mode normal (pas en mode sans privilèges) : le service `thread-gateway` a besoin du périphérique `/dev/net/tun` et de la capacité `NET_ADMIN` pour créer l'interface réseau du maillage Thread. Aucun service n'utilise `privileged`.
-- Développé et testé sur Mac à processeur ARM. Les images se construisent aussi pour x86 ; l'exécution sur x86 n'a pas pu être vérifiée par émulation (la radio simulée d'OpenThread n'y fonctionne pas) et reste à confirmer sur une machine Linux x86.
+- Testé sur Mac à processeur ARM et sur Linux x86 (Ubuntu 24.04, Docker 28). Sur un Mac ARM, ne pas forcer les images en x86 : la radio simulée d'OpenThread ne fonctionne pas sous émulation.
 - Ports de l'hôte utilisés : 8000 et 8090. Le broker MQTT, la base de données et le port UDP des passerelles ne sont pas publiés.
 
 ## Ce qui tourne
