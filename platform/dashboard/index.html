@@ -18,6 +18,7 @@
   <nav class="app-tabs" role="tablist" aria-label="Écrans du tableau de bord">
     <button type="button" role="tab" id="tab-vue" data-view="vue" aria-selected="true">Vue d'ensemble</button>
     <button type="button" role="tab" id="tab-noeud" data-view="noeud" aria-selected="false">Nœud</button>
+    <button type="button" role="tab" id="tab-rejets" data-view="rejets" aria-selected="false">Rejets</button>
   </nav>
 
   <main class="app-body">
@@ -44,6 +45,14 @@
         <button type="button" class="chip" data-mes="battery">Batterie</button>
       </div>
       <div class="chart" id="node-chart"></div>
+    </section>
+
+    <section class="app-view" id="view-rejets" role="tabpanel" aria-labelledby="tab-rejets" hidden>
+      <p class="muted" id="reject-note"></p>
+      <table class="rejects" id="reject-table">
+        <thead><tr><th>Reçu le</th><th>Nœud</th><th>Réseau</th><th>Raison</th><th>Détail</th></tr></thead>
+        <tbody id="reject-rows"></tbody>
+      </table>
     </section>
   </main>
 </div>

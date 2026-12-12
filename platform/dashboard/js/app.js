@@ -26,6 +26,13 @@ const QUERY_STATES = {
   expiree: { label: "Expirée", tone: "bad", active: false },
 };
 
+const REJECT_REASONS = {
+  hors_plage: { label: "Hors plage", tone: "warn" },
+  invalide: { label: "Invalide", tone: "bad" },
+  rejeu: { label: "Trame rejouée", tone: "bad" },
+};
+
+const VIEWS = ["vue", "noeud", "rejets"];
 const ui = { view: "vue", node: null, measure: "temperature" };
 const postErrors = new Map(); // nœud → message si le POST d'interrogation a échoué
 let pointerDown = false;
@@ -91,6 +98,26 @@ function sanitizeHistoryPoint(raw) {
   return t === null ? null : { t, ...sanitizeValues(raw) };
 }
 
+// Un rejet de /api/rejects ; `details` liste les champs fautifs (4 au plus affichés).
+function sanitizeReject(raw) {
+  const t = time(raw?.received_at);
+  if (t === null) return null;
+  const details = Array.isArray(raw.details) ? raw.details.slice(0, 4) : [];
+  return {
+    t,
+    node: text(raw.node, 64),
+    network: text(raw.network, 32),
+    reason: oneOf(raw.reason, REJECT_REASONS),
+    details: details.map((d) => ({
+      field: text(d?.field, 40),
+      value: num(d?.value) ?? text(d?.value, 40),
+      min: num(d?.min),
+      max: num(d?.max),
+      message: text(d?.message, 200),
+    })),
+  };
+}
+
 function formatNumber(value, decimals) {
   const arrondi = Number(value.toFixed(decimals)) || 0; // évite d'afficher « -0,0 »
   return arrondi.toLocaleString("fr-FR", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -113,6 +140,17 @@ function formatClock(ms) {
   return ms === null ? null : new Date(ms).toLocaleTimeString("fr-FR");
 }
 
+// Exemples : « Température : 84,2 °C (plage -40 à 60 °C) », « fCnt 13 : Uplink was flagged… ».
+function formatRejectDetail(d) {
+  const m = Object.hasOwn(MEASURES, d.field) ? MEASURES[d.field] : null;
+  const name = m?.label ?? d.field ?? "Message";
+  const value = typeof d.value === "number" && m ? formatMeasure(d.field, d.value) : d.value;
+  if (d.message) return `${value === null ? name : `${name} ${value}`} : ${d.message}`;
+  const shown = `${name} : ${value ?? "valeur absente"}`;
+  if (d.min === null || d.max === null) return shown;
+  return `${shown} (plage ${formatNumber(d.min, 0)} à ${formatNumber(d.max, 0)}${m ? ` ${m.unit}` : ""})`;
+}
+
 function formatLink(link) {
   const parts = [];
   if (link.rssi !== null) parts.push(`RSSI ${link.rssi} dBm`);
@@ -129,6 +167,7 @@ async function getJson(path) {
 }
 
 async function refresh() {
+  const view = ui.view;
   try {
     const [nodes, counters, queries] = await Promise.all([
       getJson("/api/nodes"),
@@ -140,9 +179,15 @@ async function refresh() {
       counters: sanitizeCounters(counters),
       queries: queries.map(sanitizeQuery).filter(Boolean),
       history: null,
+      rejects: null,
     };
+    if (view === "rejets") {
+      data.rejects = await getJson("/api/rejects?limit=50")
+        .then((rows) => rows.map(sanitizeReject).filter(Boolean))
+        .catch(() => null);
+    }
     // limit=1000 : Thread émet toutes les 5 s, soit 720 points par heure.
-    if (ui.view === "noeud") {
+    if (view === "noeud") {
       if (!data.nodes.some((n) => n.name === ui.node)) ui.node = data.nodes[0]?.name ?? null;
       if (ui.node) {
         data.history = await getJson(`/api/nodes/${encodeURIComponent(ui.node)}/history?minutes=60&limit=1000`)
@@ -150,6 +195,8 @@ async function refresh() {
           .catch(() => null);
       }
     }
+    // Onglet changé pendant la lecture : le refresh lancé par ce clic affichera la bonne vue.
+    if (ui.view !== view) return;
     render(data);
     $("status").hidden = true;
   } catch (err) {
@@ -201,6 +248,7 @@ function render(data) {
     $("node-grid").replaceChildren(...data.nodes.map((n) => card(n, lastQuery.get(n.name))));
   }
   if (ui.view === "noeud") renderNodeView(data);
+  if (ui.view === "rejets") renderRejects(data.rejects);
 }
 
 // `q` : dernière demande d'interrogation du nœud, ou undefined.
@@ -261,6 +309,26 @@ function renderNodeView(data) {
   else box.replaceChildren(drawChart(data.history, ui.measure));
 }
 
+// `rejects` : rejets du plus récent au plus ancien, ou null si la liste n'a pas pu être lue.
+function renderRejects(rejects) {
+  const note = rejects === null ? "Liste des rejets indisponible pour l'instant."
+    : rejects.length === 0 ? "Aucun message rejeté pour l'instant."
+    : "Messages rejetés, du plus récent au plus ancien (50 au plus).";
+  $("reject-note").textContent = note;
+  $("reject-table").hidden = !rejects?.length;
+  $("reject-rows").replaceChildren(...(rejects ?? []).map((r) => {
+    const reason = el("td");
+    reason.append(r.reason ? pill(REJECT_REASONS[r.reason]) : "Raison inconnue");
+    const network = el("td");
+    network.append(netTag(r.network));
+    const detail = el("td");
+    detail.append(...r.details.map((d) => el("div", null, formatRejectDetail(d))));
+    const row = el("tr");
+    row.append(el("td", null, new Date(r.t).toLocaleString("fr-FR")), el("td", null, r.node ?? "Nœud inconnu"), network, reason, detail);
+    return row;
+  }));
+}
+
 const C = { width: 720, height: 230, left: 80, right: 704, top: 16, bottom: 200 };
 
 function svg(tag, attrs, content) {
@@ -312,7 +380,7 @@ function drawChart(points, key) {
 
 function showView(view) {
   ui.view = view;
-  for (const v of ["vue", "noeud"]) {
+  for (const v of VIEWS) {
     $(`view-${v}`).hidden = v !== view;
     $(`tab-${v}`).setAttribute("aria-selected", String(v === view));
   }
