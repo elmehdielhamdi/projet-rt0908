@@ -48,8 +48,8 @@ Dix nœuds, tous simulés : `lora-01` à `lora-03` (LoRaWAN, classe A), `zb-01` 
 
 | Service | Rôle |
 |---|---|
-| `secrets-init` | Génère mots de passe et clés au premier démarrage, dans un volume |
-| `mosquitto` | Broker MQTT : authentification, droits par topic, persistance |
+| `secrets-init` | Génère mots de passe, clés et certificat TLS du broker au premier démarrage, dans un volume |
+| `mosquitto` | Broker MQTT : TLS, authentification, droits par topic, persistance |
 | `postgres` | Bases de ChirpStack et de la plateforme |
 | `redis`, `chirpstack`, `gateway-bridge` | Serveur réseau LoRaWAN et pont des passerelles |
 | `chirpstack-init` | Provisionnement de ChirpStack par son API, dont le changement du mot de passe `admin` |

@@ -27,7 +27,8 @@
       type="generic"
 
       [integration.mqtt.auth.generic]
-        servers=["tcp://mosquitto:1883"]
+        servers=["ssl://mosquitto:8883"]
+        ca_cert="/run/tp-secrets/tls/ca.crt"
         username="gateway-bridge"
         password=""
         qos=1

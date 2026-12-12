@@ -23,6 +23,7 @@ x-thread-node: &thread-node
 
 volumes:
   secrets:
+  broker-key:
   mosquitto-data:
   postgres-data:
   thread-state:
@@ -39,11 +40,12 @@ services:
 
   # Exécution unique : génère les secrets manquants puis s'arrête.
   secrets-init:
-    image: eclipse-mosquitto:2.0.22
+    build: ./init/secrets
     restart: "no"
     entrypoint: ["/bin/sh", "/init/init.sh"]
     volumes:
       - secrets:/secrets
+      - broker-key:/broker-key
       - ./init/secrets/init.sh:/init/init.sh:ro
       - ./config/mosquitto/acl:/config-mosquitto/acl:ro
 
@@ -56,10 +58,12 @@ services:
     volumes:
       - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - secrets:/run/tp-secrets:ro
+      # Clé privée TLS : volume monté par le broker seul.
+      - broker-key:/run/tp-broker-key:ro
       - mosquitto-data:/mosquitto/data
     healthcheck:
       # $$ : un seul $ serait interprété par Compose.
-      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -u health -P \"$$(cat /run/tp-secrets/mqtt/health)\" -t '$$SYS/broker/uptime' -C 1 -W 5 >/dev/null"]
+      test: ["CMD-SHELL", "mosquitto_sub -h localhost -p 8883 --cafile /run/tp-secrets/tls/ca.crt -u health -P \"$$(cat /run/tp-secrets/mqtt/health)\" -t '$$SYS/broker/uptime' -C 1 -W 5 >/dev/null"]
       interval: 10s
       timeout: 8s
       retries: 6

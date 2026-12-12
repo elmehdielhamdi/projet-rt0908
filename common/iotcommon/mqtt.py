@@ -8,7 +8,7 @@ from typing import Callable, Iterable
 import paho.mqtt.client as mqtt
 
 from .constants import MQTT_HOST, MQTT_PORT, MQTT_QOS, topic_service_status
-from .secrets import read_secret
+from .secrets import SECRETS_DIR, read_secret
 
 log = logging.getLogger("mqtt")
 
@@ -30,6 +30,8 @@ def make_client(
         clean_session=False,
     )
     client.username_pw_set(user, read_secret(f"mqtt/{user}"))
+    # TLS : le client vérifie le certificat du broker avec l'autorité locale.
+    client.tls_set(ca_certs=str(SECRETS_DIR / "tls/ca.crt"))
     client.will_set(topic_service_status(user), "offline", qos=MQTT_QOS, retain=True)
     client.reconnect_delay_set(min_delay=1, max_delay=30)
 

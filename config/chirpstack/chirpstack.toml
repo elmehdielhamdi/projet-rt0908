@@ -31,7 +31,8 @@
   enabled=["mqtt"]
 
   [integration.mqtt]
-    server="tcp://mosquitto:1883/"
+    server="ssl://mosquitto:8883/"
+    ca_cert="/run/tp-secrets/tls/ca.crt"
     json=true
     username="chirpstack"
     password="$TP_CS_MQTT_PASSWORD"

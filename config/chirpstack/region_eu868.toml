@@ -13,7 +13,8 @@
 
       [regions.gateway.backend.mqtt]
         topic_prefix="eu868"
-        server="tcp://mosquitto:1883"
+        server="ssl://mosquitto:8883"
+        ca_cert="/run/tp-secrets/tls/ca.crt"
         username="chirpstack"
         password="$TP_CS_MQTT_PASSWORD"
         qos=1

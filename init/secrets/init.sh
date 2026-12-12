@@ -64,11 +64,35 @@ if [ "$rebuild" = 1 ]; then
     echo "fichier de mots de passe du broker construit"
 fi
 
+# TLS du broker : une autorité de certification locale signe le certificat du serveur « mosquitto ».
+# Les clients ne reçoivent que ca.crt. La clé du serveur va dans un volume que seul le broker monte.
+# La clé de l'autorité reste dans un dossier temporaire du conteneur, hors des volumes.
+t="$S/tls"
+k=/broker-key/server.key
+if [ ! -s "$t/ca.crt" ] || [ ! -s "$t/server.crt" ] || [ ! -s "$k" ]; then
+    w="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=tp-iot-ca" \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
+        -keyout "$w/ca.key" -out "$w/ca.crt" 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=mosquitto" -keyout "$w/server.key" -out "$w/server.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:mosquitto,DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$w/server.ext"
+    openssl x509 -req -in "$w/server.csr" -CA "$w/ca.crt" -CAkey "$w/ca.key" -CAcreateserial \
+        -days 3650 -extfile "$w/server.ext" -out "$w/server.crt" 2>/dev/null
+    # ca.crt est retiré d'abord et copié en dernier : si le script est interrompu, tout est refait au démarrage suivant.
+    mkdir -p "$t"
+    rm -f "$t/ca.crt"
+    cp "$w/server.key" "$k"
+    cp "$w/server.crt" "$t/"
+    cp "$w/ca.crt" "$t/"
+    rm -rf "$w"
+    echo "certificat TLS du broker créé"
+fi
+
 # ACL copiée à chaque démarrage pour lui donner le bon propriétaire.
 cp /config-mosquitto/acl "$S/mosquitto/acl"
 
 # Le broker tourne sous l'uid 1883 et exige d'être propriétaire de ses fichiers.
-chown 1883:1883 "$p" "$S/mosquitto/acl"
-chmod 600 "$p" "$S/mosquitto/acl"
+chown 1883:1883 "$p" "$S/mosquitto/acl" "$k"
+chmod 600 "$p" "$S/mosquitto/acl" "$k"
 
 echo "secrets prêts"
