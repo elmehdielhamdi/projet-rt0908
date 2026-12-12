@@ -14,6 +14,7 @@ Aucune autre action n'est requise : les secrets sont générés au premier déma
 
 - La première fois, la construction des images prend quelques minutes et demande un accès à Internet (images Docker, paquets Python, sources d'OpenThread compilées sur place). L'exécution, elle, est entièrement locale.
 - Ensuite, les dix nœuds sont en ligne environ 45 secondes après la commande, sur une machine au repos.
+- Après une mise à jour du dépôt, repartir d'images à jour : `docker compose down`, puis `docker compose up --build`.
 
 | Interface | Adresse | Accès |
 |---|---|---|

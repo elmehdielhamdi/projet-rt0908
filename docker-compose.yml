@@ -58,7 +58,7 @@ services:
     volumes:
       - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - secrets:/run/tp-secrets:ro
-      # Clé privée TLS : volume monté par le broker seul.
+      # Clé privée TLS : volume écrit par secrets-init et lu par le broker seul.
       - broker-key:/run/tp-broker-key:ro
       - mosquitto-data:/mosquitto/data
     healthcheck:
